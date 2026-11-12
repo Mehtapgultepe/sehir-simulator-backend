@@ -1,0 +1,381 @@
+"""Servis katmanı: veriyi bir kez yükler, hesapları önbellekle yapar.
+
+FastAPI'den bağımsızdır; böylece testlerde doğrudan kullanılabilir.
+Yol parçası (parça) = bir yolun iki yönü birlikte. Arayüz parçaları indeksleriyle tanır.
+"""
+
+import json
+import math
+import os
+import threading
+from collections import OrderedDict
+
+import networkx as nx
+
+import config
+from afet import afet_simulasyonu, kenar_riskleri
+from erisim import (erisim_sureleri, etiketli_dijkstra, hastane_dugumleri, isimle_yol_bul,
+                    senaryo_karsilastir, yollari_kapat)
+from hastane import (hastane_sureleri, hastane_tablosu, kapasite_analizi as hastane_kapasite_analizi,
+                     kapasite_dosyasi_oku, kapasite_dosyasi_yaz)
+from nufus import mahalle_etkisi, nufus_etkisi, nufus_yukle
+from simulasyon import dayaniklilik_egrisi
+from tahliye import tahliye_rotalari
+from toplanma import kapasite_analizi as toplanma_kapasite_analizi, toplanma_bilgisi
+from trafik import agirlik_adi, saatlik_sureleri_ekle
+from yer_oneri import aday_dugumler, yer_oner
+
+
+def temizle(x):
+    """JSON'a uygun hale getirir: numpy sayıları, NaN, küme ve demetler."""
+    if isinstance(x, dict):
+        return {str(k): temizle(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple, set)):
+        return [temizle(v) for v in x]
+    if hasattr(x, "item") and not isinstance(x, (str, bytes)):
+        try:
+            x = x.item()
+        except (ValueError, AttributeError):
+            pass
+    if isinstance(x, float) and (math.isnan(x) or math.isinf(x)):
+        return None
+    return x
+
+
+class Onbellek:
+    """Basit, iş parçacığı güvenli LRU önbellek."""
+
+    def __init__(self, boyut=48):
+        self.boyut, self.veri, self.kilit = boyut, OrderedDict(), threading.Lock()
+
+    def al(self, anahtar, uret):
+        with self.kilit:
+            if anahtar in self.veri:
+                self.veri.move_to_end(anahtar)
+                return self.veri[anahtar]
+        deger = uret()
+        with self.kilit:
+            self.veri[anahtar] = deger
+            if len(self.veri) > self.boyut:
+                self.veri.popitem(last=False)
+        return deger
+
+
+def _ad(veri):
+    ad = veri.get("name")
+    if isinstance(ad, list):
+        return " / ".join(str(a) for a in ad)
+    return str(ad) if ad and ad == ad else ""
+
+
+class Simulator:
+    def __init__(self, G=None, hastane_gdf=None, toplanma_gdf=None, kritik=None, nufus=None):
+        """Parametresiz: veri/ klasöründen yükler. Parametreli: testler için hazır veri."""
+        import osmnx as ox
+
+        self.ox = ox
+        if G is None:
+            import geopandas as gpd
+
+            G = ox.load_graphml(config.GRAF_DOSYASI)
+            hastane_gdf = gpd.read_file(config.HASTANE_DOSYASI)
+            if os.path.exists(config.TOPLANMA_DOSYASI):
+                toplanma_gdf = gpd.read_file(config.TOPLANMA_DOSYASI)
+            if os.path.exists(config.KRITIK_DOSYASI):
+                with open(config.KRITIK_DOSYASI, encoding="utf-8") as f:
+                    kritik = json.load(f)
+            dosyadan = True
+        else:
+            dosyadan = False
+        self.trafik = saatlik_sureleri_ekle(G) if dosyadan else {"kaynak": "test", "profil": [1.0] * 24}
+        self.G = G
+        self.hastane_gdf = hastane_gdf
+        self.h_dugum = hastane_dugumleri(G, hastane_gdf)
+        self.once_sabit = erisim_sureleri(G, self.h_dugum, config.TRAFIK_CARPANI)
+
+        # parçalar: iki yön birlikte
+        self.parcalar, self.kenar_parca = [], {}
+        indeks = {}
+        for u, v, k, veri in G.edges(keys=True, data=True):
+            anahtar = (min(u, v), max(u, v))
+            if anahtar not in indeks:
+                indeks[anahtar] = len(self.parcalar)
+                self.parcalar.append({"u": u, "v": v, "kenarlar": [], "ad": _ad(veri)})
+            p = indeks[anahtar]
+            self.parcalar[p]["kenarlar"].append((u, v, k))
+            self.kenar_parca[(u, v, k)] = p
+
+        if dosyadan:
+            self.nufus, self.nufus_sorun = nufus_yukle(G, self.once_sabit)
+        else:
+            self.nufus, self.nufus_sorun = nufus, (None if nufus else "test")
+
+        self.toplanma, self.toplanma_bilgi, self.toplanma_alanli = {}, {}, False
+        if toplanma_gdf is not None and len(toplanma_gdf):
+            self.toplanma_bilgi = toplanma_bilgisi(
+                G, toplanma_gdf,
+                lambda g: ox.distance.nearest_nodes(G, X=g.geometry.x.tolist(), Y=g.geometry.y.tolist()))
+            self.toplanma = {d: b["ad"] for d, b in self.toplanma_bilgi.items()}
+            self.toplanma_alanli = "alan_m2" in toplanma_gdf.columns
+
+        self.kritik = kritik
+        self._sure = Onbellek(48)
+        self._hsure = Onbellek(8)
+        self._risk = None
+        self._yollar_json = None
+
+    # ------------------------------------------------------------------ yardımcılar
+
+    def nokta(self, d):
+        n = self.G.nodes[d]
+        return [round(n["y"], 6), round(n["x"], 6)]
+
+    def anahtar(self, kapali):
+        return tuple(sorted({int(p) for p in kapali if 0 <= int(p) < len(self.parcalar)}))
+
+    def kapali_graf(self, anahtar):
+        if not anahtar:
+            return self.G
+        kenarlar = [k for p in anahtar for k in self.parcalar[p]["kenarlar"]]
+        return yollari_kapat(self.G, kenarlar)
+
+    def sureler(self, anahtar, saat):
+        return self._sure.al((anahtar, saat), lambda: erisim_sureleri(
+            self.kapali_graf(anahtar), self.h_dugum, 1.0, agirlik_adi(saat)))
+
+    def agirliklar(self):
+        return self.nufus["dugum_nufus"] if self.nufus else {d: 1.0 for d in self.once_sabit}
+
+    # ------------------------------------------------------------------ bilgi / harita
+
+    def bilgi(self):
+        xs = [d["x"] for _, d in self.G.nodes(data=True)]
+        ys = [d["y"] for _, d in self.G.nodes(data=True)]
+        n = self.nufus
+        return temizle({
+            "ilce": config.ILCE,
+            "merkez": [sum(ys) / len(ys), sum(xs) / len(xs)],
+            "parca_sayisi": len(self.parcalar),
+            "varsayilan_saat": config.VARSAYILAN_SAAT,
+            "sure_araliklari": config.SURE_ARALIKLARI,
+            "trafik": {"kaynak": self.trafik["kaynak"], "profil": self.trafik["profil"]},
+            "hastaneler": [{"dugum": d, "ad": ad, "konum": self.nokta(d)} for d, ad in self.h_dugum.items()],
+            "toplanma": [{"dugum": d, "ad": b["ad"], "alan_m2": b.get("alan_m2"), "konum": self.nokta(d)}
+                         for d, b in self.toplanma_bilgi.items()],
+            "toplanma_alanli": self.toplanma_alanli,
+            "nufus": ({"var": True, "yontem": n["yontem"], "toplam": n["toplam_nufus"],
+                       "mahalle_sayisi": len(n["mahalle_bilgi"]), "eslesmeyen": n["eslesmeyen"]}
+                      if n else {"var": False, "sorun": self.nufus_sorun}),
+            "kritik_var": self.kritik is not None,
+            "bina_var": os.path.exists(config.BINA_DOSYASI),
+        })
+
+    def yollar_geojson(self):
+        """Tüm yol parçaları (bir kez üretilip saklanır)."""
+        if self._yollar_json is None:
+            G, ozellikler = self.G, []
+            for i, p in enumerate(self.parcalar):
+                u, v, k = p["kenarlar"][0]
+                geo = G[u][v][k].get("geometry")
+                if geo is not None:
+                    koord = list(geo.simplify(0.00003).coords)
+                else:
+                    koord = [(G.nodes[u]["x"], G.nodes[u]["y"]), (G.nodes[v]["x"], G.nodes[v]["y"])]
+                ozellikler.append({
+                    "type": "Feature",
+                    "geometry": {"type": "LineString",
+                                 "coordinates": [[round(x, 5), round(y, 5)] for x, y in koord]},
+                    "properties": {"i": i, "ad": p["ad"]},
+                })
+            self._yollar_json = json.dumps({"type": "FeatureCollection", "features": ozellikler},
+                                           ensure_ascii=False, separators=(",", ":"))
+        return self._yollar_json
+
+    def mahalleler_geojson(self):
+        if not self.nufus:
+            return json.dumps({"type": "FeatureCollection", "features": []})
+        m = self.nufus["mahalleler"]
+        return m[["ad", "geometry"]].to_json()
+
+    def yol_ara(self, ad):
+        return sorted({self.kenar_parca[e] for e in isimle_yol_bul(self.G, ad)})
+
+    def en_yakin_parca(self, lat, lon):
+        u, v, k = self.ox.distance.nearest_edges(self.G, X=lon, Y=lat)
+        return self.kenar_parca[(int(u), int(v), int(k))]
+
+    # ------------------------------------------------------------------ senaryo
+
+    def senaryo(self, kapali, saat):
+        anahtar = self.anahtar(kapali)
+        once, sonra = self.sureler((), saat), self.sureler(anahtar, saat)
+        s = senaryo_karsilastir(once, sonra, esik_dakika=config.ETKI_ESIGI_DK)
+        ozet = {k: v for k, v in s.items() if not isinstance(v, (dict, set, list))}
+        mahalleler = []
+        if self.nufus:
+            ozet["nufus"] = nufus_etkisi(once, sonra, self.nufus["dugum_nufus"], config.ETKI_ESIGI_DK)
+            mahalleler = mahalle_etkisi(once, sonra, self.nufus["paylar"], self.nufus["mahalle_bilgi"],
+                                        config.ETKI_ESIGI_DK)
+        parca_sure = []
+        for p in self.parcalar:
+            a, b = sonra.get(p["u"]), sonra.get(p["v"])
+            t = min(x for x in (a, b) if x is not None) if (a is not None or b is not None) else None
+            parca_sure.append(None if t is None else round(t, 1))
+        return temizle({"saat": saat, "kapali": anahtar, "ozet": ozet, "mahalleler": mahalleler,
+                        "parca_sure": parca_sure})
+
+    def saatlik(self, kapali):
+        anahtar = self.anahtar(kapali)
+
+        def ortalama(sureler):
+            if self.nufus:
+                w = {d: k for d, k in self.nufus["dugum_nufus"].items() if d in sureler}
+                return sum(k * sureler[d] for d, k in w.items()) / max(sum(w.values()), 1)
+            return sum(sureler.values()) / max(len(sureler), 1)
+
+        satirlar = []
+        for h in range(24):
+            r = {"saat": h, "normal_dk": round(ortalama(self.sureler((), h)), 2)}
+            if anahtar:
+                r["senaryo_dk"] = round(ortalama(self.sureler(anahtar, h)), 2)
+            satirlar.append(r)
+        return satirlar
+
+    # ------------------------------------------------------------------ tahliye
+
+    def tahliye(self, lat, lon, kapali, saat):
+        if not self.toplanma:
+            return {"rotalar": [], "sorun": "Toplanma alanı verisi yok."}
+        bas = int(self.ox.distance.nearest_nodes(self.G, X=lon, Y=lat))
+        rotalar = tahliye_rotalari(self.kapali_graf(self.anahtar(kapali)), bas, self.toplanma,
+                                   rota_sayisi=3, agirlik=agirlik_adi(saat))
+        return temizle({
+            "baslangic": self.nokta(bas),
+            "rotalar": [{"hedef": r["hedef"], "dakika": r["dakika"],
+                         "koordinatlar": [self.nokta(d) for d in r["dugumler"]]} for r in rotalar],
+        })
+
+    # ------------------------------------------------------------------ analizler
+
+    def kritik_yollar(self, adet=10):
+        if self.kritik is None:
+            return {"var": False, "yollar": []}
+        satirlar = []
+        for s in self.kritik[:adet]:
+            parca = self.yol_ara(s["yol"])
+            satirlar.append({**{k: v for k, v in s.items() if k != "parca_sayisi"}, "parcalar": parca})
+        return temizle({"var": True, "nufuslu": "kisi_dakika_kaybi" in self.kritik[0],
+                        "trafik_carpani": config.TRAFIK_CARPANI, "yollar": satirlar})
+
+    def simulasyon(self, oranlar, tekrar, saat):
+        eg = dayaniklilik_egrisi(
+            self.G, self.h_dugum, self.sureler((), saat), oranlar=[o / 100 for o in sorted(oranlar)],
+            tekrar=tekrar, dugum_nufus=self.nufus["dugum_nufus"] if self.nufus else None,
+            agirlik=agirlik_adi(saat))
+        return temizle(eg)
+
+    # ------------------------------------------------------------------ AFAD: toplanma
+
+    def toplanma_kapasitesi(self, kapali):
+        if not self.toplanma_bilgi:
+            return {"var": False}
+        sonuc = toplanma_kapasite_analizi(
+            self.kapali_graf(self.anahtar(kapali)), self.toplanma_bilgi, self.agirliklar(),
+            self.nufus["paylar"] if self.nufus else None, self.nufus["mahalle_bilgi"] if self.nufus else None)
+        for r in sonuc["alanlar"]:
+            r["konum"] = self.nokta(r["dugum"])
+        return temizle({"var": True, "alan_bilgisi_var": self.toplanma_alanli,
+                        "m2_kisi": config.TOPLANMA_M2_KISI, **sonuc})
+
+    # ------------------------------------------------------------------ AFAD: hastane
+
+    def hastane_bilgisi(self):
+        dugumler = self.ox.distance.nearest_nodes(
+            self.G, X=self.hastane_gdf.geometry.x.tolist(), Y=self.hastane_gdf.geometry.y.tolist())
+        tablo = hastane_tablosu(self.hastane_gdf, dugumler, kapasite_dosyasi_oku())
+        for d, ad in self.h_dugum.items():
+            tablo.setdefault(d, {"ad": ad, "yatak": config.VARSAYILAN_YATAK, "kaynak": "varsayım"})
+        return tablo
+
+    def hastane_yataklari(self):
+        return temizle([{"dugum": d, **b} for d, b in self.hastane_bilgisi().items()])
+
+    def hastane_yataklari_kaydet(self, satirlar):
+        kapasite_dosyasi_yaz([{"Hastane": s["ad"], "Yatak": s["yatak"]} for s in satirlar])
+        return self.hastane_yataklari()
+
+    def hastane_kapasitesi(self, kapali, saat, talep_yuzde, bos_yuzde, yataklar=None):
+        if not self.nufus:
+            return {"var": False, "sorun": "Nüfus verisi gerekiyor."}
+        bilgi = self.hastane_bilgisi()
+        for d, y in (yataklar or {}).items():
+            if int(d) in bilgi:
+                bilgi[int(d)] = {**bilgi[int(d)], "yatak": int(y)}
+        anahtar = self.anahtar(kapali)
+        sureler = self._hsure.al((anahtar, saat), lambda: hastane_sureleri(
+            self.kapali_graf(anahtar), list(self.h_dugum), agirlik_adi(saat)))
+        sonuc = hastane_kapasite_analizi(sureler, bilgi, self.nufus["dugum_nufus"], talep_yuzde / 100,
+                                         bos_yuzde / 100, self.nufus["paylar"], self.nufus["mahalle_bilgi"])
+        for r in sonuc["hastaneler"]:
+            r["konum"] = self.nokta(r["dugum"])
+        return temizle({"var": True, "talep_yuzde": talep_yuzde, "bos_yuzde": bos_yuzde, **sonuc})
+
+    # ------------------------------------------------------------------ AFAD: afet
+
+    def riskler(self):
+        if self._risk is None:
+            import pandas as pd
+            binalar = pd.read_csv(config.BINA_DOSYASI) if os.path.exists(config.BINA_DOSYASI) else None
+            self._risk = (kenar_riskleri(self.G, binalar), binalar is not None)
+        return self._risk
+
+    def risk_siniflari(self):
+        riskler, bina_var = self.riskler()
+        siniflar = {}
+        for p in riskler:
+            if p["risk"] >= 0.15:
+                siniflar[self.kenar_parca[p["kenarlar"][0]]] = "yüksek" if p["risk"] >= 0.3 else "orta"
+        return temizle({"bina_var": bina_var, "siniflar": siniflar})
+
+    def afet(self, kapali, saat, siddet, tekrar):
+        riskler, bina_var = self.riskler()
+        n = self.nufus
+        sonuc = afet_simulasyonu(
+            self.kapali_graf(self.anahtar(kapali)), self.h_dugum, riskler, siddet=siddet, tekrar=tekrar,
+            agirlik=agirlik_adi(saat), dugum_nufus=n["dugum_nufus"] if n else None,
+            paylar=n["paylar"] if n else None, mahalle_bilgi=n["mahalle_bilgi"] if n else None)
+        sonuc.pop("kapanma_sikligi", None)
+        return temizle({"bina_var": bina_var, "siddet": siddet, "saat": saat, **sonuc})
+
+    # ------------------------------------------------------------------ AFAD: yer önerisi
+
+    def yer_oneri(self, kapali, saat, tur, adet):
+        anahtar = self.anahtar(kapali)
+        Gk, agirlik = self.kapali_graf(anahtar), self.agirliklar()
+        adaylar = aday_dugumler(self.G, agirlik)
+        if tur == "acil":
+            mevcut = dict(self.sureler(anahtar, saat))
+            kesme = max(mevcut.values()) * 60
+            ters, w = Gk.reverse(copy=False), agirlik_adi(saat)
+
+            def mesafe(c):
+                return {d: s / 60 for d, s in nx.single_source_dijkstra_path_length(
+                    ters, c, cutoff=kesme, weight=w).items()}
+        else:
+            if not self.toplanma_bilgi:
+                return {"oneriler": [], "sorun": "Toplanma alanı verisi yok."}
+            m_dk = config.YURUME_HIZI_KMH * 1000 / 60
+            mes, _ = etiketli_dijkstra(Gk, list(self.toplanma_bilgi), "length", "yonsuz")
+            mevcut = {d: v / m_dk for d, v in mes.items()}
+            kesme_m = max(mes.values())
+
+            def mesafe(c):
+                return {d: v / m_dk for d, v in etiketli_dijkstra(Gk, [c], "length", "yonsuz", kesme=kesme_m)[0].items()}
+
+        liste = yer_oner(mevcut, agirlik, adaylar, mesafe, adet=adet)
+        for r in liste:
+            r["konum"] = self.nokta(r["dugum"])
+            pay = self.nufus["paylar"].get(r["dugum"]) if self.nufus else None
+            m = max(pay, key=pay.get) if pay else None
+            r["mahalle"] = self.nufus["mahalle_bilgi"][m][0] if m in (self.nufus or {}).get("mahalle_bilgi", {}) else None
+        return temizle({"tur": tur, "oneriler": liste})

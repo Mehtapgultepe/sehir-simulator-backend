@@ -1,0 +1,6 @@
+.git
+__pycache__
+*.pyc
+veri/*
+!veri/mahalle_nufus.csv
+.venv

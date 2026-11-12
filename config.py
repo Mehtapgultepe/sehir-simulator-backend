@@ -1,0 +1,83 @@
+"""Proje ayarları. İlçeyi değiştirmek için sadece ILCE satırını değiştirin."""
+
+ILCE = "Kadıköy, İstanbul, Türkiye"
+
+# İlçe sınırının etrafına eklenecek tampon (metre).
+# Komşu ilçedeki yakın hastaneleri de hesaba katmak için gerekli.
+TAMPON_METRE = 2000
+
+# Sadece araç yolları
+AG_TIPI = "drive"
+
+# Kaydedilecek dosyalar
+VERI_KLASORU = "veri"
+GRAF_DOSYASI = f"{VERI_KLASORU}/yol_agi.graphml"
+HASTANE_DOSYASI = f"{VERI_KLASORU}/hastaneler.geojson"
+SINIR_DOSYASI = f"{VERI_KLASORU}/ilce_siniri.geojson"
+KRITIK_DOSYASI = f"{VERI_KLASORU}/kritik_yollar.json"
+TOPLANMA_DOSYASI = f"{VERI_KLASORU}/toplanma_alanlari.geojson"
+MAHALLE_DOSYASI = f"{VERI_KLASORU}/mahalleler.geojson"
+
+# Mahalle nüfusları (Mahalle;Toplam). Kadıköy için kaynak: Kadıköy Belediyesi Açık Veri
+# Portalı, "2025_Mahalle Nüfuslarının Cinsiyete Göre Dağılımı" (TÜİK ADNKS, CC BY 4.0).
+# Başka ilçe seçerseniz bu dosyayı o ilçenin mahalle nüfuslarıyla değiştirin.
+NUFUS_DOSYASI = f"{VERI_KLASORU}/mahalle_nufus.csv"
+
+# Konut binaları (python veri_indir.py --bina). Varsa nüfus binalara göre dağıtılır.
+BINA_DOSYASI = f"{VERI_KLASORU}/binalar.csv"
+# Kat sayısı OSM'de yazmayan binalar için: bilinen binaların medyanı, o da yoksa bu değer
+VARSAYILAN_KAT = 4
+
+# OSM süreleri trafiksiz hız sınırlarına göre hesaplanır.
+# Sabit çarpan: kritik.py, senaryo.py ve saat seçilmeyen hesaplar bunu kullanır.
+# Arayüzdeki saat kaydırıcısı ise aşağıdaki saatlik trafiği kullanır.
+TRAFIK_CARPANI = 2.5
+
+# ---- Saatlik trafik (trafik.py) ----
+# İBB "Saatlik Trafik Yoğunluk Veri Seti"nden hazırlanan dosya (python trafik_hazirla.py ...)
+TRAFIK_DOSYASI = f"{VERI_KLASORU}/trafik_hucreleri.csv"
+
+# Gece, yollar boşken bile OSM hız sınırlarına göre ne kadar yavaş gidilir
+# (kavşak, ışık, park etmiş araç kayıpları). Saatlik süre = OSM süresi × bu × yoğunluk oranı.
+SERBEST_AKIS_CARPANI = 1.3
+
+# İBB verisi YOKSA kullanılan saatlik yoğunluk oranları (1 = boş yol). BUNLAR VARSAYIMDIR,
+# ölçüm değildir; arayüzde de öyle etiketlenir. İBB verisi hazırlanınca kullanılmaz.
+VARSAYIMSAL_SAAT_PROFILI = [
+    1.0, 1.0, 1.0, 1.0, 1.0, 1.0,   # 00-05
+    1.2, 1.6, 2.2, 1.9, 1.6, 1.6,   # 06-11
+    1.6, 1.6, 1.6, 1.7, 1.8, 2.1,   # 12-17
+    2.4, 2.0, 1.6, 1.4, 1.2, 1.1,   # 18-23
+]
+VARSAYILAN_SAAT = 8
+
+# ---- AFAD araçları ----
+# Toplanma alanında kişi başına gereken alan (m²). Kaynak: AFAD, Kasım 2020: İstanbul'da
+# kişi başına 1,29 m² düştüğü, hedefin "2 metrekarenin üzerine" çıkarmak olduğu açıklandı.
+TOPLANMA_M2_KISI = 2.0
+YURUME_HIZI_KMH = 4.0  # afet sonrası, kalabalıkta yürüme hızı (varsayım)
+
+# Afet sonrası enkaz yüzünden yol kapanma olasılığı (basit risk modeli, varsayım):
+# olasılık = yol tipine göre taban risk × (yanındaki en yüksek bina katı / REFERANS_KAT, en çok 1)
+#            × afet şiddeti çarpanı
+YOL_TABAN_RISKI = {
+    "motorway": 0.02, "trunk": 0.03, "primary": 0.08, "secondary": 0.15,
+    "tertiary": 0.25, "unclassified": 0.4, "residential": 0.5,
+    "living_street": 0.6, "service": 0.5,
+}
+YOL_TABAN_RISKI_DIGER = 0.4
+REFERANS_KAT = 8          # bu kat ve üstü bina, riski tam uygular
+ENKAZ_YARICAPI_M = 25     # yola bu mesafedeki binalar etkiler
+
+# Bir kavşağın "etkilendi" sayılması için süresinin en az kaç dakika uzaması gerekir
+ETKI_ESIGI_DK = 1
+
+# Harita renk aralıkları (dakika)
+SURE_ARALIKLARI = [5, 10, 15]
+
+# ------------------------------------------------------------ hastane kapasitesi
+# Yatak sayıları: önce kullanıcının kaydettiği dosya, sonra OSM "beds" etiketi, yoksa varsayım.
+HASTANE_KAPASITE_DOSYASI = f"{VERI_KLASORU}/hastane_kapasite.csv"
+VARSAYILAN_YATAK = 100          # varsayım: yatak sayısı bilinmeyen hastane
+BOS_YATAK_ORANI = 0.30          # varsayım: yatakların ne kadarı afet anında boş
+HASTANE_TALEP_ORANI = 0.005     # varsayım: nüfusun ne kadarı hastaneye ihtiyaç duyar (%0,5)

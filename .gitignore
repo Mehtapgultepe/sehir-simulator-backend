@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+.DS_Store
+# İndirilen / hesaplanan büyük veriler (veri_indir.py ve kritik.py yeniden üretir)
+veri/*
+!veri/mahalle_nufus.csv
