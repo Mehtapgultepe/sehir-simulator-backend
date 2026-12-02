@@ -81,3 +81,10 @@ HASTANE_KAPASITE_DOSYASI = f"{VERI_KLASORU}/hastane_kapasite.csv"
 VARSAYILAN_YATAK = 100          # varsayım: yatak sayısı bilinmeyen hastane
 BOS_YATAK_ORANI = 0.30          # varsayım: yatakların ne kadarı afet anında boş
 HASTANE_TALEP_ORANI = 0.005     # varsayım: nüfusun ne kadarı hastaneye ihtiyaç duyar (%0,5)
+
+# ---- Senaryo kayıtları (FR-17) ----
+SENARYO_DOSYASI = f"{VERI_KLASORU}/senaryolar.json"
+
+# ---- Toplanma alanı büyüklükleri ----
+# Arayüzden girilen ya da resmi listeden yüklenen alan büyüklükleri (m²); OSM tahmininin önüne geçer.
+TOPLANMA_ALAN_DOSYASI = f"{VERI_KLASORU}/toplanma_alan.csv"

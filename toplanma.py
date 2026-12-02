@@ -5,8 +5,63 @@ Her alan için: kaç kişi gelir, alanın kapasitesi ne (alan m² / kişi başı
 Her mahalle için: kişi başına düşen toplanma alanı (m²) — AFAD'ın kullandığı ölçü.
 """
 
+import csv
+import os
+import re
+
 import config
 from erisim import etiketli_dijkstra
+
+
+def m2_sayisi(x):
+    """'1.234,5' / '1.500' / '1234.5' / 1234 → sayı; boş ya da geçersizse None."""
+    if x is None:
+        return None
+    if isinstance(x, (int, float)):
+        return float(x) if x == x and x > 0 else None
+    s = str(x).strip().replace(" ", "").replace("m²", "").replace("m2", "")
+    if not s:
+        return None
+    if "," in s:
+        s = s.replace(".", "").replace(",", ".")
+    elif re.fullmatch(r"\d{1,3}(\.\d{3})+", s):  # Türkçe binlik ayırıcı: 1.500
+        s = s.replace(".", "")
+    try:
+        v = float(s)
+    except ValueError:
+        return None
+    return v if v > 0 else None
+
+
+def alan_dosyasi_oku(dosya=None):
+    """Kaydedilmiş alan büyüklükleri: {dugum: {"ad": str, "alan_m2": float}}."""
+    dosya = dosya or config.TOPLANMA_ALAN_DOSYASI
+    if not os.path.exists(dosya):
+        return {}
+    sonuc = {}
+    with open(dosya, encoding="utf-8-sig") as f:
+        for satir in csv.DictReader(f):
+            a = m2_sayisi(satir.get("alan_m2"))
+            try:
+                d = int(satir.get("dugum"))
+            except (TypeError, ValueError):
+                continue
+            if a:
+                sonuc[d] = {"ad": (satir.get("ad") or "").strip(), "alan_m2": a}
+    return sonuc
+
+
+def alan_dosyasi_yaz(satirlar, dosya=None):
+    """satirlar: [{"dugum", "ad", "alan_m2"}, ...]; alanı boş olanlar yazılmaz."""
+    dosya = dosya or config.TOPLANMA_ALAN_DOSYASI
+    os.makedirs(os.path.dirname(os.path.abspath(dosya)), exist_ok=True)
+    with open(dosya, "w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["dugum", "ad", "alan_m2"])
+        for s in satirlar:
+            a = m2_sayisi(s.get("alan_m2"))
+            if a:
+                w.writerow([int(s["dugum"]), s.get("ad", ""), round(a, 1)])
 
 
 def toplanma_bilgisi(G, toplanma_gdf, en_yakin_dugum):

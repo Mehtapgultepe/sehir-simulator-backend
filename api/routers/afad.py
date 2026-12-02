@@ -3,7 +3,7 @@ from typing import List
 from fastapi import APIRouter, Depends
 
 from api.bagimlilik import sim
-from api.semalar import Afet, HastaneKapasite, HastaneYatak, Senaryo, YerOneri
+from api.semalar import Afet, HastaneKapasite, HastaneYatak, Senaryo, ToplanmaAlan, YerOneri
 
 router = APIRouter(prefix="/afad", tags=["AFAD araçları"])
 
@@ -11,6 +11,16 @@ router = APIRouter(prefix="/afad", tags=["AFAD araçları"])
 @router.post("/toplanma-kapasitesi", summary="Toplanma alanı kapasitesi (kişi başı 2 m²)")
 def toplanma(g: Senaryo, s=Depends(sim)):
     return s.toplanma_kapasitesi(g.kapali)
+
+
+@router.get("/toplanma-alanlari", summary="Toplanma alanlarının büyüklükleri (m²) ve kaynakları")
+def toplanma_alanlari(s=Depends(sim)):
+    return s.toplanma_alanlari()
+
+
+@router.put("/toplanma-alanlari", summary="Toplanma alanı büyüklüklerini kaydet")
+def toplanma_alanlari_kaydet(satirlar: List[ToplanmaAlan], s=Depends(sim)):
+    return s.toplanma_alanlari_kaydet([r.model_dump() for r in satirlar])
 
 
 @router.get("/hastane-yataklari", summary="Hastanelerin yatak sayıları ve kaynakları")
