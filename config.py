@@ -81,3 +81,8 @@ HASTANE_KAPASITE_DOSYASI = f"{VERI_KLASORU}/hastane_kapasite.csv"
 VARSAYILAN_YATAK = 100          # varsayım: yatak sayısı bilinmeyen hastane
 BOS_YATAK_ORANI = 0.30          # varsayım: yatakların ne kadarı afet anında boş
 HASTANE_TALEP_ORANI = 0.005     # varsayım: nüfusun ne kadarı hastaneye ihtiyaç duyar (%0,5)
+
+# ------------------------------------------------------------ canlı trafik
+# API anahtarı: TOMTOM_API_KEY ortam değişkeni (backend/.env). Ücretsiz katman ~2.500 istek/gün.
+CANLI_ORNEK_SAYISI = 40       # ilçede ölçülen ana yol noktası
+CANLI_ONBELLEK_DK = 10        # en sık bu kadar dakikada bir yenilenir (kota için)

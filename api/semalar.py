@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 
 class Senaryo(BaseModel):
     kapali: List[int] = Field(default_factory=list, description="Kapalı yol parçalarının indeksleri")
-    saat: int = Field(8, ge=0, le=23, description="Günün saati (0–23)")
+    saat: int = Field(8, ge=-1, le=23, description="Günün saati (0–23); -1 = canlı trafik")
 
 
 class YolAra(BaseModel):
@@ -26,7 +26,7 @@ class Tahliye(Senaryo, Nokta):
 class Simulasyon(BaseModel):
     oranlar: List[int] = Field(default=[5, 10, 20, 30], description="Kapalı yol yüzdeleri")
     tekrar: int = Field(10, ge=3, le=50)
-    saat: int = Field(8, ge=0, le=23)
+    saat: int = Field(8, ge=-1, le=23, description="-1 = canlı trafik")
 
 
 class HastaneKapasite(Senaryo):
@@ -54,4 +54,4 @@ class YerOneri(Senaryo):
 class Rapor(BaseModel):
     ozet: List[List] = Field(default_factory=list, description="[[başlık, değer], ...]")
     sayfalar: Dict[str, List[dict]] = Field(default_factory=dict, description="Sayfa adı → satırlar")
-    dosya_adi: str = "afad_raporu.xlsx"
+    dosya_adi: str = "planlama_raporu.xlsx"

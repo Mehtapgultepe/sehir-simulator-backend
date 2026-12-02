@@ -14,6 +14,7 @@ import networkx as nx
 
 import config
 from afet import afet_simulasyonu, kenar_riskleri
+from canli_trafik import CanliTrafik
 from erisim import (erisim_sureleri, etiketli_dijkstra, hastane_dugumleri, isimle_yol_bul,
                     senaryo_karsilastir, yollari_kapat)
 from hastane import (hastane_sureleri, hastane_tablosu, kapasite_analizi as hastane_kapasite_analizi,
@@ -24,6 +25,9 @@ from tahliye import tahliye_rotalari
 from toplanma import kapasite_analizi as toplanma_kapasite_analizi, toplanma_bilgisi
 from trafik import agirlik_adi, saatlik_sureleri_ekle
 from yer_oneri import aday_dugumler, yer_oner
+
+
+CANLI = -1  # saat yerine: canlı trafik
 
 
 def temizle(x):
@@ -69,7 +73,7 @@ def _ad(veri):
 
 
 class Simulator:
-    def __init__(self, G=None, hastane_gdf=None, toplanma_gdf=None, kritik=None, nufus=None):
+    def __init__(self, G=None, hastane_gdf=None, toplanma_gdf=None, kritik=None, nufus=None, canli_getir=None):
         """Parametresiz: veri/ klasöründen yükler. Parametreli: testler için hazır veri."""
         import osmnx as ox
 
@@ -121,6 +125,7 @@ class Simulator:
         self.kritik = kritik
         self._sure = Onbellek(48)
         self._hsure = Onbellek(8)
+        self.canli = CanliTrafik(G, getir=canli_getir)
         self._risk = None
         self._yollar_json = None
 
@@ -139,9 +144,20 @@ class Simulator:
         kenarlar = [k for p in anahtar for k in self.parcalar[p]["kenarlar"]]
         return yollari_kapat(self.G, kenarlar)
 
+    def agirlik(self, saat):
+        """Kenar süresi alanı: saat 0–23 → tt_<saat>, CANLI (-1) → tt_canli (gerekirse yenilenir)."""
+        if saat == CANLI:
+            self.canli.yenile()
+            return "tt_canli"
+        return agirlik_adi(saat)
+
+    def _surum(self, saat):
+        return (saat, self.canli.zaman) if saat == CANLI else saat
+
     def sureler(self, anahtar, saat):
-        return self._sure.al((anahtar, saat), lambda: erisim_sureleri(
-            self.kapali_graf(anahtar), self.h_dugum, 1.0, agirlik_adi(saat)))
+        w = self.agirlik(saat)
+        return self._sure.al((anahtar, self._surum(saat)), lambda: erisim_sureleri(
+            self.kapali_graf(anahtar), self.h_dugum, 1.0, w))
 
     def agirliklar(self):
         return self.nufus["dugum_nufus"] if self.nufus else {d: 1.0 for d in self.once_sabit}
@@ -167,6 +183,7 @@ class Simulator:
                        "mahalle_sayisi": len(n["mahalle_bilgi"]), "eslesmeyen": n["eslesmeyen"]}
                       if n else {"var": False, "sorun": self.nufus_sorun}),
             "kritik_var": self.kritik is not None,
+            "canli_yapilandirildi": self.canli.yapilandirildi(),
             "bina_var": os.path.exists(config.BINA_DOSYASI),
         })
 
@@ -241,6 +258,19 @@ class Simulator:
             satirlar.append(r)
         return satirlar
 
+    # ------------------------------------------------------------------ canlı trafik
+
+    def canli_durum(self):
+        d = self.canli.durum()
+        for o in d["olcumler"]:
+            if o["kapali"]:
+                o["parca"] = self.en_yakin_parca(*o["konum"])
+        return temizle(d)
+
+    def canli_yenile(self):
+        self.canli.yenile(zorla=True)
+        return self.canli_durum()
+
     # ------------------------------------------------------------------ tahliye
 
     def tahliye(self, lat, lon, kapali, saat):
@@ -248,7 +278,7 @@ class Simulator:
             return {"rotalar": [], "sorun": "Toplanma alanı verisi yok."}
         bas = int(self.ox.distance.nearest_nodes(self.G, X=lon, Y=lat))
         rotalar = tahliye_rotalari(self.kapali_graf(self.anahtar(kapali)), bas, self.toplanma,
-                                   rota_sayisi=3, agirlik=agirlik_adi(saat))
+                                   rota_sayisi=3, agirlik=self.agirlik(saat))
         return temizle({
             "baslangic": self.nokta(bas),
             "rotalar": [{"hedef": r["hedef"], "dakika": r["dakika"],
@@ -271,10 +301,10 @@ class Simulator:
         eg = dayaniklilik_egrisi(
             self.G, self.h_dugum, self.sureler((), saat), oranlar=[o / 100 for o in sorted(oranlar)],
             tekrar=tekrar, dugum_nufus=self.nufus["dugum_nufus"] if self.nufus else None,
-            agirlik=agirlik_adi(saat))
+            agirlik=self.agirlik(saat))
         return temizle(eg)
 
-    # ------------------------------------------------------------------ AFAD: toplanma
+    # ------------------------------------------------------------------ planlama: toplanma
 
     def toplanma_kapasitesi(self, kapali):
         if not self.toplanma_bilgi:
@@ -287,7 +317,7 @@ class Simulator:
         return temizle({"var": True, "alan_bilgisi_var": self.toplanma_alanli,
                         "m2_kisi": config.TOPLANMA_M2_KISI, **sonuc})
 
-    # ------------------------------------------------------------------ AFAD: hastane
+    # ------------------------------------------------------------------ planlama: hastane
 
     def hastane_bilgisi(self):
         dugumler = self.ox.distance.nearest_nodes(
@@ -312,15 +342,16 @@ class Simulator:
             if int(d) in bilgi:
                 bilgi[int(d)] = {**bilgi[int(d)], "yatak": int(y)}
         anahtar = self.anahtar(kapali)
-        sureler = self._hsure.al((anahtar, saat), lambda: hastane_sureleri(
-            self.kapali_graf(anahtar), list(self.h_dugum), agirlik_adi(saat)))
+        w = self.agirlik(saat)
+        sureler = self._hsure.al((anahtar, self._surum(saat)), lambda: hastane_sureleri(
+            self.kapali_graf(anahtar), list(self.h_dugum), w))
         sonuc = hastane_kapasite_analizi(sureler, bilgi, self.nufus["dugum_nufus"], talep_yuzde / 100,
                                          bos_yuzde / 100, self.nufus["paylar"], self.nufus["mahalle_bilgi"])
         for r in sonuc["hastaneler"]:
             r["konum"] = self.nokta(r["dugum"])
         return temizle({"var": True, "talep_yuzde": talep_yuzde, "bos_yuzde": bos_yuzde, **sonuc})
 
-    # ------------------------------------------------------------------ AFAD: afet
+    # ------------------------------------------------------------------ planlama: afet
 
     def riskler(self):
         if self._risk is None:
@@ -342,12 +373,12 @@ class Simulator:
         n = self.nufus
         sonuc = afet_simulasyonu(
             self.kapali_graf(self.anahtar(kapali)), self.h_dugum, riskler, siddet=siddet, tekrar=tekrar,
-            agirlik=agirlik_adi(saat), dugum_nufus=n["dugum_nufus"] if n else None,
+            agirlik=self.agirlik(saat), dugum_nufus=n["dugum_nufus"] if n else None,
             paylar=n["paylar"] if n else None, mahalle_bilgi=n["mahalle_bilgi"] if n else None)
         sonuc.pop("kapanma_sikligi", None)
         return temizle({"bina_var": bina_var, "siddet": siddet, "saat": saat, **sonuc})
 
-    # ------------------------------------------------------------------ AFAD: yer önerisi
+    # ------------------------------------------------------------------ planlama: yer önerisi
 
     def yer_oneri(self, kapali, saat, tur, adet):
         anahtar = self.anahtar(kapali)
@@ -356,7 +387,7 @@ class Simulator:
         if tur == "acil":
             mevcut = dict(self.sureler(anahtar, saat))
             kesme = max(mevcut.values()) * 60
-            ters, w = Gk.reverse(copy=False), agirlik_adi(saat)
+            ters, w = Gk.reverse(copy=False), self.agirlik(saat)
 
             def mesafe(c):
                 return {d: s / 60 for d, s in nx.single_source_dijkstra_path_length(

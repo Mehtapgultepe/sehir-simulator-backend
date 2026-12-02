@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends
 from api.bagimlilik import sim
 from api.semalar import Afet, HastaneKapasite, HastaneYatak, Senaryo, YerOneri
 
-router = APIRouter(prefix="/afad", tags=["AFAD araçları"])
+router = APIRouter(prefix="/planlama", tags=["Afet planlama araçları"])
 
 
 @router.post("/toplanma-kapasitesi", summary="Toplanma alanı kapasitesi (kişi başı 2 m²)")

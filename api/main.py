@@ -6,12 +6,25 @@
 import os
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 
 from api import bagimlilik
-from api.routers import afad, analiz, harita, rapor
+from api.routers import analiz, canli, harita, planlama, rapor
+
+
+def _env_yukle(dosya=".env"):
+    """.env dosyasındaki ANAHTAR=değer satırlarını ortam değişkenlerine ekler (varsa)."""
+    if os.path.exists(dosya):
+        for satir in open(dosya, encoding="utf-8"):
+            if "=" in satir and not satir.lstrip().startswith("#"):
+                k, v = satir.split("=", 1)
+                os.environ.setdefault(k.strip(), v.strip().strip('"'))
+
+
+_env_yukle()
 
 
 @asynccontextmanager
@@ -23,7 +36,7 @@ async def omur(app):
 app = FastAPI(
     title="Şehir Dayanıklılık Simülatörü API",
     description="Yollar kapandığında hastaneye ve toplanma alanına erişimi hesaplayan karar destek API'si "
-                "(AFAD ve belediyeler için).",
+                "(afet ve acil durum planlaması için).",
     version="1.0.0",
     lifespan=omur,
 )
@@ -35,10 +48,16 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-for r in (harita.router, analiz.router, afad.router, rapor.router):
+for r in (harita.router, analiz.router, planlama.router, canli.router, rapor.router):
     app.include_router(r, prefix="/api")
 
 
 @app.get("/api/saglik", tags=["Sistem"], summary="Servis ayakta mı, veri yüklendi mi?")
 def saglik():
     return {"durum": "ok", **bagimlilik.durum()}
+
+
+@app.exception_handler(ValueError)
+async def deger_hatasi(request: Request, hata: ValueError):
+    """Kullanıcıya gösterilecek açıklamalı hatalar (ör. canlı trafik anahtarı yok)."""
+    return JSONResponse(status_code=400, content={"detail": str(hata)})
