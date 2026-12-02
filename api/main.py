@@ -12,7 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 
 from api import bagimlilik
-from api.routers import analiz, canli, harita, planlama, rapor
+from api.routers import analiz, canli, harita, planlama, rapor, senaryolar
 
 
 def _env_yukle(dosya=".env"):
@@ -43,12 +43,13 @@ app = FastAPI(
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=os.getenv("CORS_ORIGINS", "http://localhost:5173,http://localhost:3000").split(","),
+    allow_origins=os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8080,"
+                            "http://127.0.0.1:8080,http://localhost:3000").split(","),
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-for r in (harita.router, analiz.router, planlama.router, canli.router, rapor.router):
+for r in (harita.router, senaryolar.router, analiz.router, planlama.router, canli.router, rapor.router):
     app.include_router(r, prefix="/api")
 
 

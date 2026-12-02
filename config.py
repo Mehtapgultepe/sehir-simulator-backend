@@ -86,3 +86,9 @@ HASTANE_TALEP_ORANI = 0.005     # varsayım: nüfusun ne kadarı hastaneye ihtiy
 # API anahtarı: TOMTOM_API_KEY ortam değişkeni (backend/.env). Ücretsiz katman ~2.500 istek/gün.
 CANLI_ORNEK_SAYISI = 40       # ilçede ölçülen ana yol noktası
 CANLI_ONBELLEK_DK = 10        # en sık bu kadar dakikada bir yenilenir (kota için)
+# ---- Senaryo kayıtları (FR-17) ----
+SENARYO_DOSYASI = f"{VERI_KLASORU}/senaryolar.json"
+
+# ---- Toplanma alanı büyüklükleri ----
+# Arayüzden girilen ya da resmi listeden yüklenen alan büyüklükleri (m²); OSM tahmininin önüne geçer.
+TOPLANMA_ALAN_DOSYASI = f"{VERI_KLASORU}/toplanma_alan.csv"

@@ -13,6 +13,7 @@ from collections import OrderedDict
 import networkx as nx
 
 import config
+import senaryo_kayit
 from afet import afet_simulasyonu, kenar_riskleri
 from canli_trafik import CanliTrafik
 from erisim import (erisim_sureleri, etiketli_dijkstra, hastane_dugumleri, isimle_yol_bul,
@@ -22,7 +23,8 @@ from hastane import (hastane_sureleri, hastane_tablosu, kapasite_analizi as hast
 from nufus import mahalle_etkisi, nufus_etkisi, nufus_yukle
 from simulasyon import dayaniklilik_egrisi
 from tahliye import tahliye_rotalari
-from toplanma import kapasite_analizi as toplanma_kapasite_analizi, toplanma_bilgisi
+from toplanma import (alan_dosyasi_oku, alan_dosyasi_yaz, kapasite_analizi as toplanma_kapasite_analizi,
+                      m2_sayisi, toplanma_bilgisi)
 from trafik import agirlik_adi, saatlik_sureleri_ekle
 from yer_oneri import aday_dugumler, yer_oner
 
@@ -120,7 +122,8 @@ class Simulator:
                 G, toplanma_gdf,
                 lambda g: ox.distance.nearest_nodes(G, X=g.geometry.x.tolist(), Y=g.geometry.y.tolist()))
             self.toplanma = {d: b["ad"] for d, b in self.toplanma_bilgi.items()}
-            self.toplanma_alanli = "alan_m2" in toplanma_gdf.columns
+        self._toplanma_osm = {d: b["alan_m2"] for d, b in self.toplanma_bilgi.items()}
+        self._alanlari_uygula()
 
         self.kritik = kritik
         self._sure = Onbellek(48)
@@ -158,6 +161,23 @@ class Simulator:
         w = self.agirlik(saat)
         return self._sure.al((anahtar, self._surum(saat)), lambda: erisim_sureleri(
             self.kapali_graf(anahtar), self.h_dugum, 1.0, w))
+
+    def _alanlari_uygula(self):
+        """Toplanma alanı büyüklüğü: önce kayıtlı değer, yoksa OSM tahmini."""
+        kayitli = alan_dosyasi_oku()
+        adla = {}
+        for r in kayitli.values():
+            adla.setdefault(r["ad"], []).append(r)
+        for d, b in self.toplanma_bilgi.items():
+            r = kayitli.get(d)
+            if r is None and len(adla.get(b["ad"], [])) == 1:
+                r = adla[b["ad"]][0]  # veri yeniden indirildiyse kavşak değişmiş olabilir: adla eşleştir
+            if r is not None:
+                b["alan_m2"], b["alan_kaynak"] = r["alan_m2"], "kayıtlı"
+            else:
+                osm = self._toplanma_osm.get(d)
+                b["alan_m2"], b["alan_kaynak"] = osm, ("OSM" if osm else "bilinmiyor")
+        self.toplanma_alanli = any(b["alan_m2"] for b in self.toplanma_bilgi.values())
 
     def agirliklar(self):
         return self.nufus["dugum_nufus"] if self.nufus else {d: 1.0 for d in self.once_sabit}
@@ -270,6 +290,46 @@ class Simulator:
     def canli_yenile(self):
         self.canli.yenile(zorla=True)
         return self.canli_durum()
+    # ------------------------------------------------------------------ senaryo kayıtları (FR-17)
+
+    def senaryo_kaydet(self, ad, kapali, saat, aciklama=""):
+        anahtar = self.anahtar(kapali)
+        o = self.senaryo(anahtar, saat)["ozet"]
+        nf = o.get("nufus") or {}
+        kayit = {
+            "ad": ad, "aciklama": aciklama, "saat": int(saat), "ilce": config.ILCE,
+            "kapali": list(anahtar),
+            "uclar": [[self.parcalar[p]["u"], self.parcalar[p]["v"]] for p in anahtar],
+            "yollar": sorted({self.parcalar[p]["ad"] for p in anahtar if self.parcalar[p]["ad"]}),
+            "ozet": {"ort_sure_dk": nf.get("ort_sure_sonra_dk", o.get("ortalama_sure_sonra_dk")),
+                     "kopan_nufus": nf.get("kopan_nufus"), "uzayan_nufus": nf.get("uzayan_nufus"),
+                     "kisi_dakika_kaybi": nf.get("kisi_dakika_kaybi"),
+                     "kopan_kavsak": o.get("hastaneden_kopan_kavsak")},
+        }
+        return temizle(senaryo_kayit.kaydet(kayit))
+
+    def senaryolar(self):
+        return temizle(senaryo_kayit.listele())
+
+    def senaryo_ac(self, kimlik):
+        """Kaydı döner; kapalı yollar bugünkü yol ağının parça indekslerine çevrilir."""
+        k = senaryo_kayit.getir(kimlik)
+        if k is None:
+            return None
+        if not k.get("uclar"):  # yalnız indeksle kaydedilmiş eski kayıt
+            return temizle({**k, "kapali": list(self.anahtar(k.get("kapali", []))), "bulunamayan": 0})
+        indeks = {(min(p["u"], p["v"]), max(p["u"], p["v"])): i for i, p in enumerate(self.parcalar)}
+        kapali, bulunamayan = set(), 0
+        for u, v in k["uclar"]:
+            i = indeks.get((min(u, v), max(u, v)))
+            if i is None:
+                bulunamayan += 1
+            else:
+                kapali.add(i)
+        return temizle({**k, "kapali": sorted(kapali), "bulunamayan": bulunamayan})
+
+    def senaryo_sil(self, kimlik):
+        return senaryo_kayit.sil(kimlik)
 
     # ------------------------------------------------------------------ tahliye
 
@@ -316,6 +376,25 @@ class Simulator:
             r["konum"] = self.nokta(r["dugum"])
         return temizle({"var": True, "alan_bilgisi_var": self.toplanma_alanli,
                         "m2_kisi": config.TOPLANMA_M2_KISI, **sonuc})
+
+    def toplanma_alanlari(self):
+        return temizle([{"dugum": d, "ad": b["ad"], "alan_m2": round(b["alan_m2"]) if b["alan_m2"] else None,
+                         "kaynak": b.get("alan_kaynak", "bilinmiyor")} for d, b in self.toplanma_bilgi.items()])
+
+    def toplanma_alanlari_kaydet(self, satirlar):
+        """Yalnız kullanıcının değiştirdiği (OSM'den farklı) büyüklükler kaydedilir; boş bırakılan OSM'ye döner."""
+        yaz = []
+        for s in satirlar:
+            d, a = int(s["dugum"]), m2_sayisi(s.get("alan_m2"))
+            if d not in self.toplanma_bilgi or not a:
+                continue
+            osm = self._toplanma_osm.get(d)
+            if osm and abs(a - osm) < 0.5:
+                continue
+            yaz.append({"dugum": d, "ad": self.toplanma_bilgi[d]["ad"], "alan_m2": a})
+        alan_dosyasi_yaz(yaz)
+        self._alanlari_uygula()
+        return self.toplanma_alanlari()
 
     # ------------------------------------------------------------------ planlama: hastane
 

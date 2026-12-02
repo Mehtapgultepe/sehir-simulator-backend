@@ -10,6 +10,17 @@ class Senaryo(BaseModel):
     saat: int = Field(8, ge=-1, le=23, description="Günün saati (0–23); -1 = canlı trafik")
 
 
+class SenaryoKayit(Senaryo):
+    ad: str = Field(..., min_length=1, max_length=80, examples=["Bağdat Caddesi kapalı, sabah"])
+    aciklama: str = Field("", max_length=300)
+
+
+class ToplanmaAlan(BaseModel):
+    dugum: int
+    ad: str = ""
+    alan_m2: Optional[float] = Field(None, ge=0, description="Boş bırakılırsa OSM tahmini kullanılır")
+
+
 class YolAra(BaseModel):
     ad: str = Field(..., min_length=2, examples=["Bağdat Caddesi"])
 
