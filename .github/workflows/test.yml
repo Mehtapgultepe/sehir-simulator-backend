@@ -8,5 +8,5 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install networkx pandas scikit-learn openpyxl
+      - run: pip install networkx pandas scikit-learn openpyxl matplotlib scipy
       - run: python tests/calistir.py
