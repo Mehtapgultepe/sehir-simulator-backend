@@ -12,6 +12,7 @@ from collections import OrderedDict
 
 import networkx as nx
 
+import bolum
 import config
 import senaryo_kayit
 from afet import afet_simulasyonu, kenar_riskleri
@@ -131,6 +132,7 @@ class Simulator:
         self.canli = CanliTrafik(G, getir=canli_getir)
         self._risk = None
         self._yollar_json = None
+        self._orta = None
 
     # ------------------------------------------------------------------ yardımcılar
 
@@ -240,6 +242,61 @@ class Simulator:
     def en_yakin_parca(self, lat, lon):
         u, v, k = self.ox.distance.nearest_edges(self.G, X=lon, Y=lat)
         return self.kenar_parca[(int(u), int(v), int(k))]
+
+    # ------------------------------------------------------------------ kısmi kapatma
+
+    def _ortalar(self):
+        if self._orta is None:
+            self._orta = [bolum.parca_ortasi(self.G, p) for p in self.parcalar]
+        return self._orta
+
+    def _ana_parcalar(self, ad):
+        ana = self.yol_ara(ad)
+        if not ana:
+            raise ValueError(f"“{ad}” adında yol bulunamadı.")
+        return ana
+
+    def kesisen_yollar(self, ad):
+        """Yolu kesen sokaklar, yol boyunca sırayla (bölüm seçimi için)."""
+        ana = self._ana_parcalar(ad)
+        satirlar = bolum.kesisenler(self.G, self.parcalar, ana)
+        return {"ad": ad, "parca_sayisi": len(ana),
+                "kesisenler": [{"ad": s["ad"], "konum_m": s["konum_m"]} for s in satirlar]}
+
+    def yol_bolumu(self, ad, bas, bit):
+        """`ad` yolunun `bas` ile `bit` kesişimleri (sokak adı) arasındaki parçaları."""
+        if bas == bit:
+            raise ValueError("Başlangıç ve bitiş aynı; iki farklı kesişim seçin.")
+        ana = self._ana_parcalar(ad)
+        satirlar = {s["ad"]: s["dugumler"] for s in bolum.kesisenler(self.G, self.parcalar, ana)}
+        for s in (bas, bit):
+            if s not in satirlar:
+                raise ValueError(f"“{s}”, {ad} ile kesişmiyor.")
+        r = bolum.bolum(self.G, self.parcalar, ana, satirlar[bas], satirlar[bit], self._ortalar())
+        return {"ad": ad, "bas": bas, "bit": bit, "toplam_parca": len(ana), **r}
+
+    def yol_bolumu_nokta(self, bas, bit):
+        """Haritada aynı yol üzerinde tıklanan iki nokta arasındaki bölüm."""
+        p0, p1 = self.en_yakin_parca(*bas), self.en_yakin_parca(*bit)
+        ad = self.parcalar[p0]["ad"]
+        if not ad:
+            raise ValueError("Bu yolun adı yok; parçalarını tek tek tıklayarak kapatın.")
+        if self.parcalar[p1]["ad"] != ad:
+            diger = self.parcalar[p1]["ad"] or "adsız bir yol"
+            raise ValueError(f"İkinci nokta {ad} üzerinde değil ({diger}). Aynı yol üzerinde bir noktaya tıklayın.")
+        ana = [i for i, p in enumerate(self.parcalar) if p["ad"] == ad]
+        uc = lambda p: (self.parcalar[p]["u"], self.parcalar[p]["v"])  # noqa: E731
+        r = bolum.bolum(self.G, self.parcalar, ana, uc(p0), uc(p1), self._ortalar(),
+                        dahil=sorted({p0, p1}))
+        return {"ad": ad, "toplam_parca": len(ana), **r}
+
+    def alan_kapat(self, lat, lon, yaricap_m):
+        """Bir noktanın çevresindeki tüm yol parçaları (enkaz, kaza, çökme)."""
+        parcalar = bolum.alan(self._ortalar(), lat, lon, yaricap_m)
+        if not parcalar:
+            raise ValueError(f"{int(yaricap_m)} m içinde yol yok; yarıçapı büyütün.")
+        adlar = sorted({self.parcalar[p]["ad"] for p in parcalar if self.parcalar[p]["ad"]})
+        return {"parcalar": parcalar, "yaricap_m": yaricap_m, "yollar": adlar}
 
     # ------------------------------------------------------------------ senaryo
 

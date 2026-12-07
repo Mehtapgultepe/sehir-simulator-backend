@@ -34,6 +34,21 @@ class Tahliye(Senaryo, Nokta):
     pass
 
 
+class YolBolumu(BaseModel):
+    ad: str = Field(..., min_length=2, examples=["Bağdat Caddesi"])
+    bas: str = Field(..., min_length=1, description="Kesişen sokak adı ya da 'Yolun başı'")
+    bit: str = Field(..., min_length=1, description="Kesişen sokak adı ya da 'Yolun sonu'")
+
+
+class NoktaBolumu(BaseModel):
+    bas: Nokta
+    bit: Nokta
+
+
+class AlanKapat(Nokta):
+    yaricap_m: float = Field(150, ge=25, le=1500, description="Kapatılacak çevrenin yarıçapı (m)")
+
+
 class Simulasyon(BaseModel):
     oranlar: List[int] = Field(default=[5, 10, 20, 30], description="Kapalı yol yüzdeleri")
     tekrar: int = Field(10, ge=3, le=50)

@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Response
 
 from api.bagimlilik import sim
-from api.semalar import Nokta, Senaryo, Tahliye, YolAra
+from api.semalar import AlanKapat, Nokta, NoktaBolumu, Senaryo, Tahliye, YolAra, YolBolumu
 
 router = APIRouter(tags=["Harita ve senaryo"])
 
@@ -37,6 +37,26 @@ def yol_ara(g: YolAra, s=Depends(sim)):
 @router.post("/en-yakin-yol", summary="Tıklanan noktaya en yakın yol parçası")
 def en_yakin_yol(g: Nokta, s=Depends(sim)):
     return {"parca": s.en_yakin_parca(g.lat, g.lon)}
+
+
+@router.post("/kesisen-yollar", summary="Yolu kesen sokaklar, yol boyunca sırayla")
+def kesisen_yollar(g: YolAra, s=Depends(sim)):
+    return s.kesisen_yollar(g.ad)
+
+
+@router.post("/yol-bolumu", summary="Bir yolun iki kesişim arasındaki bölümü")
+def yol_bolumu(g: YolBolumu, s=Depends(sim)):
+    return s.yol_bolumu(g.ad, g.bas, g.bit)
+
+
+@router.post("/yol-bolumu-nokta", summary="Haritada aynı yol üzerinde iki nokta arasındaki bölüm")
+def yol_bolumu_nokta(g: NoktaBolumu, s=Depends(sim)):
+    return s.yol_bolumu_nokta((g.bas.lat, g.bas.lon), (g.bit.lat, g.bit.lon))
+
+
+@router.post("/alan-kapat", summary="Bir noktanın çevresindeki tüm yollar (enkaz, kaza)")
+def alan_kapat(g: AlanKapat, s=Depends(sim)):
+    return s.alan_kapat(g.lat, g.lon, g.yaricap_m)
 
 
 @router.post("/tahliye", summary="Noktadan en yakın toplanma alanına en iyi rota + 2 alternatif")

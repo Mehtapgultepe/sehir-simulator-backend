@@ -19,10 +19,10 @@ Canlı trafik (isteğe bağlı): `.env` dosyasına `TOMTOM_API_KEY=...` yazın (
 
 ## Yapı
 - `api/` – FastAPI: `main.py`, `servis.py` (iş mantığı), `semalar.py`, `routers/`
-- Kök dizin – hesap modülleri: `erisim`, `nufus`, `trafik`, `kritik`, `tahliye`, `simulasyon`, `toplanma`, `hastane`, `afet`, `yer_oneri`, `rapor`
+- Kök dizin – hesap modülleri: `erisim`, `bolum` (kısmi kapatma), `nufus`, `trafik`, `kritik`, `tahliye`, `simulasyon`, `toplanma`, `hastane`, `afet`, `yer_oneri`, `rapor`
 - `veri/` – indirilen veriler, kayıtlı senaryolar ve analiz çıktıları (git'e girmez, `mahalle_nufus.csv` hariç)
 - `analiz/` – duyarlılık analizi ve gerçek sürelerle doğrulama (`analiz/README.md`)
 - `tests/` – `python tests/calistir.py`
 
 ## Uç noktalar (`/api`)
-`bilgi`, `yollar`, `mahalleler`, `senaryo`, `senaryolar` (kaydet/aç/sil), `yol-ara`, `en-yakin-yol`, `tahliye`, `saatlik`, `kritik-yollar`, `simulasyon`, `planlama/toplanma-kapasitesi`, `planlama/toplanma-alanlari`, `planlama/hastane-yataklari`, `planlama/hastane-kapasitesi`, `planlama/afet-riskleri`, `planlama/afet`, `planlama/yer-oneri`, `canli-trafik`, `canli-trafik/yenile`, `rapor`, `saglik`
+`bilgi`, `yollar`, `mahalleler`, `senaryo`, `senaryolar` (kaydet/aç/sil), `yol-ara`, `en-yakin-yol`, `kesisen-yollar`, `yol-bolumu`, `yol-bolumu-nokta`, `alan-kapat`, `tahliye`, `saatlik`, `kritik-yollar`, `simulasyon`, `planlama/toplanma-kapasitesi`, `planlama/toplanma-alanlari`, `planlama/hastane-yataklari`, `planlama/hastane-kapasitesi`, `planlama/afet-riskleri`, `planlama/afet`, `planlama/yer-oneri`, `canli-trafik`, `canli-trafik/yenile`, `rapor`, `saglik`
