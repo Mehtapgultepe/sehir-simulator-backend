@@ -62,3 +62,12 @@ def saglik():
 async def deger_hatasi(request: Request, hata: ValueError):
     """Kullanıcıya gösterilecek açıklamalı hatalar (ör. canlı trafik anahtarı yok)."""
     return JSONResponse(status_code=400, content={"detail": str(hata)})
+
+
+# Tek kapsayıcıda yayın (ör. Hugging Face Spaces): derlenmiş arayüz aynı adresten sunulur.
+# Yerelde ve docker compose'da bu değişken yoktur; arayüzü nginx sunar.
+_ARAYUZ = os.getenv("ARAYUZ_KLASORU")
+if _ARAYUZ and os.path.isdir(_ARAYUZ):
+    from fastapi.staticfiles import StaticFiles
+
+    app.mount("/", StaticFiles(directory=_ARAYUZ, html=True), name="arayuz")
