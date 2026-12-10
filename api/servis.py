@@ -209,6 +209,7 @@ class Simulator:
         n = self.nufus
         return temizle({
             "ilce": config.ILCE,
+            "ornek_yol": config.ORNEK_YOL if any(p["ad"] == config.ORNEK_YOL for p in self.parcalar) else None,
             "merkez": [sum(ys) / len(ys), sum(xs) / len(xs)],
             "parca_sayisi": len(self.parcalar),
             "varsayilan_saat": config.VARSAYILAN_SAAT,

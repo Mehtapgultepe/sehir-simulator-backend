@@ -20,6 +20,8 @@ if PROFIL_KLASORU:
         _profil = json.load(_f)
 
 ILCE = os.getenv("ILCE") or _profil.get("ilce", "Kadıköy, İstanbul, Türkiye")
+# Arayüzdeki hazır "ana cadde kapanırsa" senaryosu için yol adı (yol ağında yoksa düğme gösterilmez)
+ORNEK_YOL = _profil.get("ornek_yol", None if ILCE_PROFILI else "Bağdat Caddesi")
 
 # İlçe sınırının etrafına eklenecek tampon (metre).
 # Komşu ilçedeki yakın hastaneleri de hesaba katmak için gerekli.
