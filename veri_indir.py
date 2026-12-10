@@ -1,10 +1,13 @@
 """İlçenin yol ağını ve hastanelerini OpenStreetMap'ten indirip kaydeder.
 
-Kullanım:  python veri_indir.py
+Kullanım:  python veri_indir.py            (yol ağı, hastaneler, toplanma alanları, mahalleler)
+           python veri_indir.py --bina     (konut binaları)    --yaya (yaya yol ağı, merdivenler)
+Başka ilçe: ILCE_PROFILI=basaksehir python veri_indir.py
 Bir kez çalıştırmak yeterli; sonraki adımlar kaydedilen dosyaları kullanır.
 """
 
 import os
+import shutil
 import sys
 
 import osmnx as ox
@@ -208,9 +211,40 @@ def binalari_indir(sinir):
     print("Kaydedildi:", config.BINA_DOSYASI)
 
 
+def yaya_agini_indir(poligon):
+    """Yaya yol ağı: merdivenler (highway=steps), yaya yolları ve kaldırımlar dahil.
+
+    Vatandaş rotalarında tekerlekli sandalye profili merdivenli yolları kullanmaz.
+    """
+    print("Yaya yol ağı indiriliyor...")
+    Y = ox.graph_from_polygon(poligon, network_type="walk")
+    merdiven = sum(1 for *_, v in Y.edges(data=True) if "steps" in str(v.get("highway", "")))
+    print(f"  {Y.number_of_nodes()} kavşak, {Y.number_of_edges()} yol parçası, {merdiven} merdivenli parça")
+    return Y
+
+
+def profil_dosyalarini_kopyala():
+    """İlçe profilindeki hazır tabloları (mahalle nüfusu vb.) veri klasörüne kopyalar (yoksa)."""
+    if not config.PROFIL_KLASORU:
+        return
+    for ad in sorted(os.listdir(config.PROFIL_KLASORU)):
+        hedef = os.path.join(config.VERI_KLASORU, ad)
+        if ad.endswith(".csv") and not os.path.exists(hedef):
+            shutil.copyfile(os.path.join(config.PROFIL_KLASORU, ad), hedef)
+            print("Profilden kopyalandı:", hedef)
+
+
 def main():
     os.makedirs(config.VERI_KLASORU, exist_ok=True)
+    print(f"İlçe: {config.ILCE} · Veri klasörü: {config.VERI_KLASORU}")
+    profil_dosyalarini_kopyala()
     sinir, poligon = ilce_poligonu_tamponlu()
+
+    # Sadece yaya yol ağını indirmek için:  python veri_indir.py --yaya
+    if "--yaya" in sys.argv:
+        ox.save_graphml(yaya_agini_indir(poligon), config.YAYA_GRAF_DOSYASI)
+        print("Kaydedildi:", config.YAYA_GRAF_DOSYASI)
+        return
 
     # Sadece konut binalarını indirmek için:  python veri_indir.py --bina
     if "--bina" in sys.argv:

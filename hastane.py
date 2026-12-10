@@ -134,10 +134,14 @@ def kapasiteli_atama(sureler, kapasite, talep):
 
 
 def kapasite_analizi(sureler, hastane_bilgi, dugum_nufus, talep_orani, bos_oran,
-                     paylar=None, mahalle_bilgi=None):
-    """Arayüz için özet, hastane ve mahalle tabloları."""
+                     paylar=None, mahalle_bilgi=None, talep=None):
+    """Arayüz için özet, hastane ve mahalle tabloları.
+
+    talep: {kavsak: hasta} verilirse (ör. İBB ağır yaralı tahmini) nüfus × talep_orani yerine kullanılır.
+    """
     kapasite = {h: hastane_bilgi[h]["yatak"] * bos_oran for h in sureler if h in hastane_bilgi}
-    talep = {d: n * talep_orani for d, n in dugum_nufus.items()}
+    if talep is None:
+        talep = {d: n * talep_orani for d, n in dugum_nufus.items()}
     atama, acikta = kapasiteli_atama(sureler, kapasite, talep)
 
     # en yakın hastane (kapasite yokmuş gibi)

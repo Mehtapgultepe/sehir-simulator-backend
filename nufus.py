@@ -28,6 +28,13 @@ def normalize(ad):
     return re.sub(r"[^0-9a-z]", "", s)
 
 
+def tr_baslik(ad):
+    """Türkçe büyük/küçük harf kurallarıyla baş harfleri büyütür: 'SUADİYE' → 'Suadiye', 'KOZYATAĞI' → 'Kozyatağı'."""
+    kucuk = str(ad).replace("I", "ı").replace("İ", "i").lower()
+    return " ".join(
+        (k[0].replace("i", "İ").replace("ı", "I").upper() + k[1:]) if k else k for k in kucuk.split(" "))
+
+
 def eslestir(ad, adaylar):
     """`ad`ı normalize edilmiş adaylar arasında bulur; yoksa None.
 
@@ -68,7 +75,7 @@ def nufus_tablosu_oku(dosya):
         if n in ("toplam", "genel toplam", "geneltoplam"):
             continue
         sayi = int(re.sub(r"[^0-9]", "", r[i_nf]) or 0)
-        tablo[n] = (r[i_ad].strip().title(), sayi)
+        tablo[n] = (tr_baslik(r[i_ad].strip()), sayi)
     return tablo
 
 

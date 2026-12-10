@@ -12,11 +12,16 @@ from collections import OrderedDict
 
 import networkx as nx
 
+import bildirim_kayit
 import bolum
 import config
+import hasar
 import senaryo_kayit
 from afet import afet_simulasyonu, kenar_riskleri
 from canli_trafik import CanliTrafik
+from hastane_kaybi import bagimlilik_tablosu, erisim_yollari, hizmet_alanlari
+from kirilgan import analiz as kirilgan_analizi, yas_tablosu_oku
+from ozet_metin import gercekler, ozet_uret
 from erisim import (erisim_sureleri, etiketli_dijkstra, hastane_dugumleri, isimle_yol_bul,
                     senaryo_karsilastir, yollari_kapat)
 from hastane import (hastane_sureleri, hastane_tablosu, kapasite_analizi as hastane_kapasite_analizi,
@@ -27,6 +32,8 @@ from tahliye import tahliye_rotalari
 from toplanma import (alan_dosyasi_oku, alan_dosyasi_yaz, kapasite_analizi as toplanma_kapasite_analizi,
                       m2_sayisi, toplanma_bilgisi)
 from trafik import agirlik_adi, saatlik_sureleri_ekle
+from vatandas import (NoktaBulucu, kapali_yaya_kenarlari, mesafe_m, yaya_grafi, yurume_mesafeleri,
+                      yurume_rotalari)
 from yer_oneri import aday_dugumler, yer_oner
 
 
@@ -76,8 +83,9 @@ def _ad(veri):
 
 
 class Simulator:
-    def __init__(self, G=None, hastane_gdf=None, toplanma_gdf=None, kritik=None, nufus=None, canli_getir=None):
-        """Parametresiz: veri/ klasöründen yükler. Parametreli: testler için hazır veri."""
+    def __init__(self, G=None, hastane_gdf=None, toplanma_gdf=None, kritik=None, nufus=None, canli_getir=None,
+                 yaya=None):
+        """Parametresiz: veri/ klasöründen yükler. Parametreli: testler için hazır veri (yaya: ayrı yaya ağı)."""
         import osmnx as ox
 
         self.ox = ox
@@ -127,6 +135,15 @@ class Simulator:
         self._alanlari_uygula()
 
         self.kritik = kritik
+        self._dosyadan = dosyadan
+        self._yaya_girdi = yaya
+        self._yaya = None
+        self._yaya_kilit = threading.Lock()
+        self._yaya_kapali = Onbellek(16)
+        self._etiket = Onbellek(8)
+        self._bagimlilik = Onbellek(8)
+        self._hasar = None
+        self._sinir = bildirim_kayit.HizSiniri(*config.BILDIRIM_SINIRI)
         self._sure = Onbellek(48)
         self._hsure = Onbellek(8)
         self.canli = CanliTrafik(G, getir=canli_getir)
@@ -207,6 +224,12 @@ class Simulator:
             "kritik_var": self.kritik is not None,
             "canli_yapilandirildi": self.canli.yapilandirildi(),
             "bina_var": os.path.exists(config.BINA_DOSYASI),
+            "yas_var": os.path.exists(config.YAS_DOSYASI),
+            "yaya_agi_var": os.path.exists(config.YAYA_GRAF_DOSYASI) if self._dosyadan else self._yaya_girdi is not None,
+            "hasar": self.hasar_ozeti(),
+            "yonetici_korumali": bool(os.getenv("YONETICI_ANAHTARI")),
+            "yapay_zeka_ozeti": bool(os.getenv("ANTHROPIC_API_KEY")),
+            "yurume_profilleri": {k: {"ad": v["ad"], "hiz_kmh": v["hiz_kmh"]} for k, v in config.YURUME_PROFILLERI.items()},
         })
 
     def yollar_geojson(self):
@@ -470,9 +493,15 @@ class Simulator:
         kapasite_dosyasi_yaz([{"Hastane": s["ad"], "Yatak": s["yatak"]} for s in satirlar])
         return self.hastane_yataklari()
 
-    def hastane_kapasitesi(self, kapali, saat, talep_yuzde, bos_yuzde, yataklar=None):
+    def hastane_kapasitesi(self, kapali, saat, talep_yuzde, bos_yuzde, yataklar=None, talep_kaynagi="oran"):
         if not self.nufus:
             return {"var": False, "sorun": "Nüfus verisi gerekiyor."}
+        talep = None
+        if talep_kaynagi == "ibb":
+            h = self.hasar_verisi()
+            if not h or not h["ozet"]["yarali_var"]:
+                raise ValueError("İBB deprem senaryosunda mahalle ağır yaralı tahmini bulunamadı.")
+            talep = h["yarali_talep"]
         bilgi = self.hastane_bilgisi()
         for d, y in (yataklar or {}).items():
             if int(d) in bilgi:
@@ -482,10 +511,13 @@ class Simulator:
         sureler = self._hsure.al((anahtar, self._surum(saat)), lambda: hastane_sureleri(
             self.kapali_graf(anahtar), list(self.h_dugum), w))
         sonuc = hastane_kapasite_analizi(sureler, bilgi, self.nufus["dugum_nufus"], talep_yuzde / 100,
-                                         bos_yuzde / 100, self.nufus["paylar"], self.nufus["mahalle_bilgi"])
+                                         bos_yuzde / 100, self.nufus["paylar"], self.nufus["mahalle_bilgi"],
+                                         talep=talep)
         for r in sonuc["hastaneler"]:
             r["konum"] = self.nokta(r["dugum"])
-        return temizle({"var": True, "talep_yuzde": talep_yuzde, "bos_yuzde": bos_yuzde, **sonuc})
+        return temizle({"var": True, "talep_yuzde": talep_yuzde, "bos_yuzde": bos_yuzde,
+                        "talep_kaynagi": "İBB ağır yaralı tahmini" if talep is not None else "Nüfus oranı (varsayım)",
+                        **sonuc})
 
     # ------------------------------------------------------------------ planlama: afet
 
@@ -504,15 +536,23 @@ class Simulator:
                 siniflar[self.kenar_parca[p["kenarlar"][0]]] = "yüksek" if p["risk"] >= 0.3 else "orta"
         return temizle({"bina_var": bina_var, "siniflar": siniflar})
 
-    def afet(self, kapali, saat, siddet, tekrar):
+    def afet(self, kapali, saat, siddet, tekrar, hasar_kullan=False):
         riskler, bina_var = self.riskler()
         n = self.nufus
+        h = self.hasar_verisi() if hasar_kullan else None
+        if hasar_kullan and not h:
+            raise ValueError("İBB deprem senaryosu dosyası yok ya da mahalleler eşleşmedi "
+                             f"(`{config.HASAR_DOSYASI}`).")
+        if h:
+            riskler = [{**p, "risk": min(0.95, p["risk"] * h["dugum_carpan"].get(p["kenarlar"][0][0], 1.0))}
+                       for p in riskler]
         sonuc = afet_simulasyonu(
             self.kapali_graf(self.anahtar(kapali)), self.h_dugum, riskler, siddet=siddet, tekrar=tekrar,
             agirlik=self.agirlik(saat), dugum_nufus=n["dugum_nufus"] if n else None,
             paylar=n["paylar"] if n else None, mahalle_bilgi=n["mahalle_bilgi"] if n else None)
         sonuc.pop("kapanma_sikligi", None)
-        return temizle({"bina_var": bina_var, "siddet": siddet, "saat": saat, **sonuc})
+        return temizle({"bina_var": bina_var, "siddet": siddet, "saat": saat,
+                        "hasar_kaynagi": hasar.kaynak_metni() if h else None, **sonuc})
 
     # ------------------------------------------------------------------ planlama: yer önerisi
 
@@ -546,3 +586,266 @@ class Simulator:
             m = max(pay, key=pay.get) if pay else None
             r["mahalle"] = self.nufus["mahalle_bilgi"][m][0] if m in (self.nufus or {}).get("mahalle_bilgi", {}) else None
         return temizle({"tur": tur, "oneriler": liste})
+
+    # ------------------------------------------------------------------ İBB deprem senaryosu (hasar, yaralı)
+
+    def hasar_verisi(self):
+        """Dosya değişmedikçe bir kez okunur. Yoksa ya da eşleşmezse None."""
+        if not self.nufus or not os.path.exists(config.HASAR_DOSYASI):
+            return None
+        damga = os.path.getmtime(config.HASAR_DOSYASI)
+        if self._hasar is None or self._hasar[0] != damga:
+            tablo = hasar.hasar_tablosu_oku(config.HASAR_DOSYASI, hasar.ilce_adi())
+            eslesen, eslesmeyen = hasar.mahalle_esle(tablo, self.nufus["mahalle_bilgi"])
+            veri = None
+            if eslesen:
+                carpan = hasar.mahalle_carpanlari(eslesen, self.nufus["mahalle_bilgi"])
+                veri = {"ozet": hasar.ozet(eslesen, eslesmeyen), "mahalle_carpan": carpan,
+                        "dugum_carpan": hasar.dugum_carpanlari(self.nufus["paylar"], carpan),
+                        "yarali_talep": hasar.yarali_talebi(self.nufus["paylar"], eslesen,
+                                                            self.nufus["mahalle_bilgi"])}
+            self._hasar = (damga, veri)
+        return self._hasar[1]
+
+    def hasar_ozeti(self):
+        try:
+            h = self.hasar_verisi()
+        except ValueError as e:
+            return {"var": False, "sorun": str(e)}
+        if not h:
+            return {"var": False, "dosya": config.HASAR_DOSYASI}
+        return {"var": True, "kaynak": hasar.kaynak_metni(), **h["ozet"]}
+
+    # ------------------------------------------------------------------ yaya ağı
+
+    def yaya(self):
+        """Yaya ağı, en yakın düğüm bulucu ve toplanma alanlarının yaya düğümleri (bir kez kurulur)."""
+        if self._yaya is None:
+            with self._yaya_kilit:
+                if self._yaya is None:
+                    G_yaya = self._yaya_girdi
+                    if self._dosyadan and os.path.exists(config.YAYA_GRAF_DOSYASI):
+                        G_yaya = self.ox.load_graphml(config.YAYA_GRAF_DOSYASI)
+                    Y = yaya_grafi(G_arac=self.G, G_yaya=G_yaya)
+                    bulucu = NoktaBulucu(Y)
+                    hedef, hedef_arac = {}, {}
+                    for d, b in self.toplanma_bilgi.items():
+                        n = d if not Y.graph["ayri_ag"] else bulucu.en_yakin(*self.nokta(d))[0]
+                        hedef[n] = b["ad"] if n not in hedef else f"{hedef[n]} / {b['ad']}"
+                        hedef_arac[n] = d
+                    self._yaya = {"Y": Y, "bulucu": bulucu, "hedef": hedef, "hedef_arac": hedef_arac,
+                                  "arac_yaya": {}}
+        return self._yaya
+
+    def _arac_yaya(self, dugumler):
+        """Araç ağı kavşağı → (yaya düğümü, aradaki mesafe m)."""
+        ya = self.yaya()
+        if not ya["Y"].graph["ayri_ag"]:
+            return {d: (d, 0.0) for d in dugumler if d in ya["Y"]}
+        es = ya["arac_yaya"]
+        for d in dugumler:
+            if d not in es:
+                es[d] = ya["bulucu"].en_yakin(self.G.nodes[d]["y"], self.G.nodes[d]["x"])
+        return {d: es[d] for d in dugumler}
+
+    def kapali_yaya(self, anahtar):
+        ya = self.yaya()
+        return self._yaya_kapali.al(anahtar, lambda: kapali_yaya_kenarlari(
+            ya["Y"], [k for p in anahtar for k in self.parcalar[p]["kenarlar"]], self.G,
+            config.YAYA_KAPATMA_MESAFESI_M))
+
+    def hastane_etiketleri(self, anahtar, saat):
+        """({kavsak: dk}, {kavsak: en yakın hastane}) önbellekli."""
+        w = self.agirlik(saat)
+        return self._etiket.al((anahtar, self._surum(saat)),
+                               lambda: hizmet_alanlari(self.kapali_graf(anahtar), self.h_dugum, w))
+
+    # ------------------------------------------------------------------ vatandaş
+
+    def _profil(self, profil):
+        p = config.YURUME_PROFILLERI.get(profil)
+        if p is None:
+            raise ValueError(f"Geçersiz yürüme profili: {profil}")
+        return p
+
+    def vatandas_rota(self, lat, lon, profil="standart", saat=None, kapali=None):
+        """Bir noktadan en yakın toplanma alanlarına yürüyüş rotaları ve en yakın hastane.
+
+        kapali verilmezse onaylanmış vatandaş bildirimlerindeki kapalı yollar kullanılır.
+        """
+        p = self._profil(profil)
+        saat = config.VARSAYILAN_SAAT if saat is None else saat
+        anahtar = self.anahtar(self.onayli_kapali() if kapali is None else kapali)
+        ya = self.yaya()
+        Y = ya["Y"]
+        bas, uzak = ya["bulucu"].en_yakin(lat, lon)
+        if uzak > 800:
+            raise ValueError("Bu konum ilçenin yol ağının dışında. Haritada ilçe içinde bir nokta seçin.")
+        hiz = p["hiz_kmh"] * 1000 / 60
+        rotalar = yurume_rotalari(Y, bas, ya["hedef"], self.kapali_yaya(anahtar), p["merdiven"], p["hiz_kmh"])
+        cikti = []
+        for r in rotalar:
+            d = ya["hedef_arac"][r["hedef_dugum"]]
+            alan = self.toplanma_bilgi[d].get("alan_m2")
+            mesafe = r["mesafe_m"] + uzak
+            cikti.append({
+                "hedef": r["hedef"], "mesafe_m": round(mesafe), "dakika": round(mesafe / hiz, 1),
+                "merdiven": r["merdiven"], "alan_m2": round(alan) if alan else None,
+                "kapasite_kisi": round(alan / config.TOPLANMA_M2_KISI) if alan else None,
+                "hedef_konum": self.nokta(d), "koordinatlar": [[round(lat, 6), round(lon, 6)]] + r["koordinatlar"],
+            })
+        d_arac = int(self.ox.distance.nearest_nodes(self.G, X=lon, Y=lat))
+        sure, etiket = self.hastane_etiketleri(anahtar, saat)
+        h = etiket.get(d_arac)
+        uyarilar = []
+        if not Y.graph["merdiven_bilgisi"] and not p["merdiven"]:
+            uyarilar.append("Yaya yolu verisi yüklenmediği için merdivenler bilinmiyor; rotada merdiven olabilir.")
+        if not cikti:
+            uyarilar.append("Açık bir yürüyüş yolu bulunamadı. Yetkililerin yönlendirmesini bekleyin ve 112'yi arayın.")
+        if h is None:
+            uyarilar.append("Bu noktadan araçla hiçbir hastaneye ulaşılamıyor.")
+        return temizle({
+            "profil": profil, "profil_ad": p["ad"], "hiz_kmh": p["hiz_kmh"],
+            "merdiven_bilgisi": Y.graph["merdiven_bilgisi"],
+            "baslangic": [round(lat, 6), round(lon, 6)], "baslangic_mesafe_m": round(uzak),
+            "rotalar": cikti,
+            "hastane": ({"ad": self.h_dugum[h], "dakika": round(sure[d_arac], 1), "konum": self.nokta(h)}
+                        if h is not None else None),
+            "kapali_parca_sayisi": len(anahtar), "saat": saat, "uyarilar": uyarilar,
+        })
+
+    def vatandas_paketi(self):
+        """Çevrimdışı kullanım için küçük paket: toplanma alanları, hastaneler, onaylı kapalı yollar."""
+        from datetime import datetime
+
+        yollar = json.loads(self.yollar_geojson())["features"]
+        kapali = self.onayli_kapali()
+        return temizle({
+            "ilce": config.ILCE, "merkez": self.bilgi()["merkez"],
+            "guncelleme": datetime.now().isoformat(timespec="seconds"),
+            "toplanma": [{"ad": b["ad"], "konum": self.nokta(d),
+                          "alan_m2": round(b["alan_m2"]) if b.get("alan_m2") else None,
+                          "kapasite_kisi": round(b["alan_m2"] / config.TOPLANMA_M2_KISI) if b.get("alan_m2") else None}
+                         for d, b in self.toplanma_bilgi.items()],
+            "hastaneler": [{"ad": ad, "konum": self.nokta(d)} for d, ad in self.h_dugum.items()],
+            "kapali_yollar": {"type": "FeatureCollection", "features": [yollar[p] for p in kapali]},
+            "profiller": {k: {"ad": v["ad"], "hiz_kmh": v["hiz_kmh"]} for k, v in config.YURUME_PROFILLERI.items()},
+            "bildirim_turleri": bildirim_kayit.TURLER,
+        })
+
+    # ------------------------------------------------------------------ vatandaş bildirimleri
+
+    def _parca_eslestir(self, uclar):
+        indeks = getattr(self, "_uc_indeks", None)
+        if indeks is None:
+            indeks = self._uc_indeks = {(min(p["u"], p["v"]), max(p["u"], p["v"])): i
+                                        for i, p in enumerate(self.parcalar)}
+        u, v = uclar
+        return indeks.get((min(u, v), max(u, v)))
+
+    def bildirim_ekle(self, lat, lon, tur, aciklama="", foto=None, istemci="?"):
+        if not self._sinir.izin(istemci):
+            raise ValueError("Çok sık bildirim gönderdiniz; birkaç dakika sonra tekrar deneyin.")
+        p = self.en_yakin_parca(lat, lon)
+        parca = self.parcalar[p]
+        yakin = min(mesafe_m(lat, lon, self.G.nodes[d]["y"], self.G.nodes[d]["x"]) for d in (parca["u"], parca["v"]))
+        orta = self._ortalar()[p]
+        if orta is not None:
+            yakin = min(yakin, mesafe_m(lat, lon, orta[0], orta[1]))
+        if yakin > 250:
+            raise ValueError("Bildirilen konum bir yola yakın değil; haritada kapalı yolun üzerine dokunun.")
+        foto_bayt = bildirim_kayit.foto_coz(foto) if foto else None
+        k = bildirim_kayit.ekle({"lat": lat, "lon": lon, "tur": tur, "aciklama": aciklama, "parca": p,
+                                 "uclar": [parca["u"], parca["v"]], "yol_adi": parca["ad"]}, foto_bayt)
+        return self._bildirim_cikti(k)
+
+    def _bildirim_cikti(self, k):
+        p = self._parca_eslestir(k["uclar"])
+        return temizle({**k, "parca": p, "tur_ad": bildirim_kayit.TURLER.get(k["tur"], k["tur"])})
+
+    def bildirimler(self, durum=None):
+        return [self._bildirim_cikti(k) for k in bildirim_kayit.listele(durum)]
+
+    def bildirim_durum(self, kimlik, durum, karar_notu=""):
+        k = bildirim_kayit.durum_degistir(kimlik, durum, karar_notu)
+        return self._bildirim_cikti(k) if k else None
+
+    def onayli_kapali(self):
+        """Onaylanmış bildirimlerdeki kapalı yol parçaları (bugünkü indekslerle)."""
+        ps = {self._parca_eslestir(k["uclar"]) for k in bildirim_kayit.listele("onaylandi")}
+        return sorted(p for p in ps if p is not None)
+
+    def bildirim_sayilari(self):
+        say = {d: 0 for d in bildirim_kayit.DURUMLAR}
+        for k in bildirim_kayit.listele():
+            say[k.get("durum", "bekliyor")] = say.get(k.get("durum", "bekliyor"), 0) + 1
+        return say
+
+    # ------------------------------------------------------------------ kırılgan gruplar
+
+    def kirilgan(self, kapali, saat):
+        if not self.nufus:
+            return {"var": False, "sorun": "Nüfus verisi gerekiyor."}
+        if not self.toplanma_bilgi:
+            return {"var": False, "sorun": "Toplanma alanı verisi yok."}
+        anahtar = self.anahtar(kapali)
+        ya = self.yaya()
+        p = config.YURUME_PROFILLERI["yasli"]
+        hiz = p["hiz_kmh"] * 1000 / 60
+        metre, _ = yurume_mesafeleri(ya["Y"], list(ya["hedef"]), self.kapali_yaya(anahtar), p["merdiven"])
+        es = self._arac_yaya(list(self.nufus["paylar"]))
+        yurume = {d: (metre[n] + ek) / hiz for d, (n, ek) in es.items() if n in metre}
+        yas = yas_tablosu_oku(config.YAS_DOSYASI) if os.path.exists(config.YAS_DOSYASI) else None
+        sonuc = kirilgan_analizi(yurume, self.sureler(anahtar, saat), self.nufus["paylar"],
+                                 self.nufus["mahalle_bilgi"], yas, config.KIRILGAN_YURUME_ESIGI_DK)
+        sonuc["ozet"].update({"hiz_kmh": p["hiz_kmh"], "yaya_agi": ya["Y"].graph["ayri_ag"]})
+        return temizle({"var": True, **sonuc})
+
+    # ------------------------------------------------------------------ hastane bağımlılığı
+
+    def hastane_bagimlilik(self, kapali, saat):
+        anahtar = self.anahtar(kapali)
+        w = self.agirlik(saat)
+
+        def hesapla():
+            satirlar = bagimlilik_tablosu(self.kapali_graf(anahtar), self.h_dugum, self.agirliklar(), w)
+            for r in satirlar:
+                r["konum"] = self.nokta(r["dugum"])
+            return satirlar
+        return temizle({"hastaneler": self._bagimlilik.al((anahtar, self._surum(saat)), hesapla),
+                        "kopma_cezasi_dk": 30})
+
+    def hastane_erisim_yollari(self, hastane, kapali, saat, adet=5):
+        if hastane not in self.h_dugum:
+            raise ValueError("Hastane bulunamadı.")
+        anahtar = self.anahtar(kapali)
+        tasinan = erisim_yollari(self.kapali_graf(anahtar), hastane, self.h_dugum, self.agirliklar(),
+                                 self.agirlik(saat), self.kenar_parca)
+        yollar = {}
+        for p, kisi in tasinan:
+            ad = self.parcalar[p]["ad"] or f"Adsız yol #{p}"
+            y = yollar.setdefault(ad, {"yol": ad, "tasinan_kisi": 0.0, "parcalar": []})
+            y["tasinan_kisi"] = max(y["tasinan_kisi"], kisi)  # aynı kişiler yolun ardışık parçalarından geçer
+            y["parcalar"].append(p)
+        liste = sorted(yollar.values(), key=lambda y: -y["tasinan_kisi"])[:adet]
+        for y in liste:
+            y["tasinan_kisi"] = round(y["tasinan_kisi"])
+        return temizle({"hastane": self.h_dugum[hastane], "konum": self.nokta(hastane), "yollar": liste})
+
+    # ------------------------------------------------------------------ yönetici özeti
+
+    def yonetici_ozeti(self, kapali, saat, anahtar_api=None):
+        anahtar = self.anahtar(kapali)
+        s = self.senaryo(anahtar, saat)
+        yollar = []
+        for p in anahtar:
+            ad = self.parcalar[p]["ad"]
+            if ad and ad not in yollar:
+                yollar.append(ad)
+        kir = None
+        if self.nufus and self.toplanma_bilgi:
+            kir = self.kirilgan(anahtar, saat)["mahalleler"]
+        g = gercekler(config.ILCE.split(",")[0], "canlı trafik" if saat == CANLI else f"{saat:02d}:00",
+                      yollar, len(anahtar), s["ozet"].get("nufus"), s["mahalleler"],
+                      self.kritik, kir, self.bildirim_sayilari())
+        return temizle(ozet_uret(g, anahtar_api))

@@ -59,6 +59,8 @@ class HastaneKapasite(Senaryo):
     talep_yuzde: float = Field(0.5, gt=0, le=20, description="Hastaneye ihtiyaç duyan nüfus (%)")
     bos_yuzde: float = Field(30, gt=0, le=100, description="Afet anında boş yatak oranı (%)")
     yataklar: Optional[Dict[int, int]] = Field(None, description="Kavşak → yatak (geçici değişiklik)")
+    talep_kaynagi: Literal["oran", "ibb"] = Field("oran", description="oran: nüfus × talep yüzdesi; "
+                                                  "ibb: İBB deprem senaryosundaki ağır yaralı tahmini")
 
 
 class HastaneYatak(BaseModel):
@@ -70,6 +72,7 @@ class HastaneYatak(BaseModel):
 class Afet(Senaryo):
     siddet: float = Field(1.0, gt=0, le=2, description="0,5 hafif · 1 orta · 1,5 şiddetli")
     tekrar: int = Field(15, ge=3, le=60)
+    hasar_kullan: bool = Field(False, description="İBB deprem senaryosundaki mahalle hasar yoğunluğunu kullan")
 
 
 class YerOneri(Senaryo):
@@ -81,3 +84,28 @@ class Rapor(BaseModel):
     ozet: List[List] = Field(default_factory=list, description="[[başlık, değer], ...]")
     sayfalar: Dict[str, List[dict]] = Field(default_factory=dict, description="Sayfa adı → satırlar")
     dosya_adi: str = "planlama_raporu.xlsx"
+
+
+Profil = Literal["standart", "yasli", "tekerlekli"]
+
+
+class VatandasRota(Nokta):
+    profil: Profil = Field("standart", description="standart · yasli · tekerlekli (merdivensiz)")
+    saat: Optional[int] = Field(None, ge=0, le=23, description="Hastane süresi için saat; boşsa varsayılan")
+    kapali: Optional[List[int]] = Field(None, description="Boşsa onaylanmış vatandaş bildirimleri kullanılır")
+
+
+class BildirimGonder(Nokta):
+    tur: Literal["yol_kapali", "enkaz", "diger"] = "yol_kapali"
+    aciklama: str = Field("", max_length=280)
+    foto: Optional[str] = Field(None, max_length=2_200_000, description="data:image/jpeg;base64,... (en fazla 1,5 MB)")
+
+
+class BildirimDurum(BaseModel):
+    durum: Literal["bekliyor", "onaylandi", "reddedildi"]
+    karar_notu: str = Field("", max_length=200)
+
+
+class HastaneErisim(Senaryo):
+    hastane: int = Field(..., description="Hastanenin kavşak kimliği (bilgi.hastaneler[].dugum)")
+    adet: int = Field(5, ge=1, le=20)

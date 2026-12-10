@@ -7,3 +7,4 @@ venv/
 # İndirilen / hesaplanan büyük veriler (veri_indir.py ve kritik.py yeniden üretir)
 veri/*
 !veri/mahalle_nufus.csv
+!veri/mahalle_yas.csv
