@@ -9,17 +9,15 @@ saklanır; veri yeniden indirilse bile aynı yola bağlanır (senaryo kayıtlar�
 import base64
 import binascii
 import io
-import json
 import os
 import re
-import tempfile
 import threading
 import time
 import uuid
 from collections import deque
-from datetime import datetime
 
 import config
+import json_depo
 
 DURUMLAR = ("bekliyor", "onaylandi", "reddedildi")
 TURLER = {"yol_kapali": "Yol kapalı", "enkaz": "Enkaz / çökme", "diger": "Diğer engel"}
@@ -33,23 +31,11 @@ class BildirimHatasi(ValueError):
 # ------------------------------------------------------------ dosya
 
 def _oku(dosya):
-    if not os.path.exists(dosya):
-        return []
-    try:
-        with open(dosya, encoding="utf-8") as f:
-            veri = json.load(f)
-    except (OSError, json.JSONDecodeError):
-        return []
-    return veri if isinstance(veri, list) else []
+    return json_depo.oku(dosya, [])
 
 
 def _yaz(dosya, kayitlar):
-    klasor = os.path.dirname(os.path.abspath(dosya))
-    os.makedirs(klasor, exist_ok=True)
-    fd, gecici = tempfile.mkstemp(dir=klasor, suffix=".tmp")
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(kayitlar, f, ensure_ascii=False, indent=1)
-    os.replace(gecici, dosya)
+    json_depo.yaz(dosya, kayitlar)
 
 
 # ------------------------------------------------------------ fotoğraf
@@ -95,7 +81,7 @@ def ekle(kayit, foto=None, dosya=None, foto_klasoru=None):
         raise BildirimHatasi("Geçersiz bildirim türü.")
     yeni = {
         "id": uuid.uuid4().hex[:12],
-        "olusturma": datetime.now().isoformat(timespec="seconds"),
+        "olusturma": json_depo.simdi_iso(),
         "durum": "bekliyor",
         "tur": tur,
         "aciklama": " ".join(str(kayit.get("aciklama", "")).split())[:280],
@@ -105,6 +91,7 @@ def ekle(kayit, foto=None, dosya=None, foto_klasoru=None):
         "uclar": [int(x) for x in kayit["uclar"]],
         "yol_adi": kayit.get("yol_adi") or "",
         "foto": foto is not None,
+        "kuyruktan": bool(kayit.get("kuyruktan")),  # çevrimdışıyken yazılıp bağlantı gelince gönderildi
         "karar_zamani": None,
         "karar_notu": "",
     }
@@ -141,7 +128,7 @@ def durum_degistir(kimlik, durum, karar_notu="", dosya=None):
         if k is None:
             return None
         k["durum"] = durum
-        k["karar_zamani"] = None if durum == "bekliyor" else datetime.now().isoformat(timespec="seconds")
+        k["karar_zamani"] = None if durum == "bekliyor" else json_depo.simdi_iso()
         k["karar_notu"] = " ".join(str(karar_notu).split())[:200]
         _yaz(dosya, kayitlar)
     return k

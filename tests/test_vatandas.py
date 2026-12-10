@@ -17,6 +17,9 @@ config.BILDIRIM_DOSYASI = _os.path.join(tmp, "bildirimler.json")
 config.BILDIRIM_FOTO_KLASORU = _os.path.join(tmp, "foto")
 config.YAS_DOSYASI = _os.path.join(tmp, "yas.csv")
 config.TOPLANMA_ALAN_DOSYASI = _os.path.join(tmp, "toplanma_alan.csv")
+config.ALAN_DURUM_DOSYASI = _os.path.join(tmp, "toplanma_durum.json")
+config.DUYURU_DOSYASI = _os.path.join(tmp, "duyurular.json")
+config.OLCUM_DOSYASI = _os.path.join(tmp, "olcum.json")
 
 import bildirim_kayit
 from _sehir import ADIM, N, gdf, izgara, nufus

@@ -115,6 +115,15 @@ BILDIRIM_FOTO_EN_FAZLA_KB = 1500
 BILDIRIM_SINIRI = (10, 600)      # bir adresten en fazla 10 bildirim / 600 sn
 # Onay/ret için yönetici anahtarı (YONETICI_ANAHTARI ortam değişkeni). Boşsa korumasız (yerel kullanım).
 
+# ---- Pilot: kullanıcı geri bildirimi, ölçümler, saha yönetimi ----
+GERI_BILDIRIM_DOSYASI = f"{VERI_KLASORU}/geri_bildirim.json"
+GERI_BILDIRIM_SINIRI = (5, 600)  # bir adresten en fazla 5 anket / 600 sn
+OLCUM_DOSYASI = f"{VERI_KLASORU}/pilot_olcumleri.json"
+ALAN_DURUM_DOSYASI = f"{VERI_KLASORU}/toplanma_durum.json"
+DUYURU_DOSYASI = f"{VERI_KLASORU}/duyurular.json"
+# Vatandaş sayfasındaki aydınlatma metninde gösterilecek iletişim adresi (KVKK başvuruları için)
+KVKK_ILETISIM = os.getenv("KVKK_ILETISIM", "")
+
 # ---- Yönetici özeti ----
 # ANTHROPIC_API_KEY varsa özet yapay zekâ ile yazılır; yoksa ya da hata olursa kural tabanlı özet döner.
 OZET_MODELI = os.getenv("OZET_MODELI", "claude-haiku-5-5")

@@ -15,7 +15,10 @@ import networkx as nx
 import bildirim_kayit
 import bolum
 import config
+import geri_bildirim
 import hasar
+import json_depo
+import operasyon
 import senaryo_kayit
 from afet import afet_simulasyonu, kenar_riskleri
 from canli_trafik import CanliTrafik
@@ -27,6 +30,7 @@ from erisim import (erisim_sureleri, etiketli_dijkstra, hastane_dugumleri, isiml
 from hastane import (hastane_sureleri, hastane_tablosu, kapasite_analizi as hastane_kapasite_analizi,
                      kapasite_dosyasi_oku, kapasite_dosyasi_yaz)
 from nufus import mahalle_etkisi, nufus_etkisi, nufus_yukle
+from olcum import Olcumler
 from simulasyon import dayaniklilik_egrisi
 from tahliye import tahliye_rotalari
 from toplanma import (alan_dosyasi_oku, alan_dosyasi_yaz, kapasite_analizi as toplanma_kapasite_analizi,
@@ -144,6 +148,8 @@ class Simulator:
         self._bagimlilik = Onbellek(8)
         self._hasar = None
         self._sinir = bildirim_kayit.HizSiniri(*config.BILDIRIM_SINIRI)
+        self._anket_siniri = bildirim_kayit.HizSiniri(*config.GERI_BILDIRIM_SINIRI)
+        self.olcum = Olcumler(config.OLCUM_DOSYASI)
         self._sure = Onbellek(48)
         self._hsure = Onbellek(8)
         self.canli = CanliTrafik(G, getir=canli_getir)
@@ -683,7 +689,10 @@ class Simulator:
         if uzak > 800:
             raise ValueError("Bu konum ilçenin yol ağının dışında. Haritada ilçe içinde bir nokta seçin.")
         hiz = p["hiz_kmh"] * 1000 / 60
-        rotalar = yurume_rotalari(Y, bas, ya["hedef"], self.kapali_yaya(anahtar), p["merdiven"], p["hiz_kmh"])
+        disari = operasyon.kullanilamaz(operasyon.alan_durumlari())  # dolu / kapalı işaretli alanlar
+        hedefler = {n: ad for n, ad in ya["hedef"].items() if ya["hedef_arac"][n] not in disari}
+        rotalar = yurume_rotalari(Y, bas, hedefler, self.kapali_yaya(anahtar), p["merdiven"], p["hiz_kmh"],
+                                  baslangic_m=uzak)
         cikti = []
         for r in rotalar:
             d = ya["hedef_arac"][r["hedef_dugum"]]
@@ -694,11 +703,15 @@ class Simulator:
                 "merdiven": r["merdiven"], "alan_m2": round(alan) if alan else None,
                 "kapasite_kisi": round(alan / config.TOPLANMA_M2_KISI) if alan else None,
                 "hedef_konum": self.nokta(d), "koordinatlar": [[round(lat, 6), round(lon, 6)]] + r["koordinatlar"],
+                "tarif": r["tarif"],
             })
         d_arac = int(self.ox.distance.nearest_nodes(self.G, X=lon, Y=lat))
         sure, etiket = self.hastane_etiketleri(anahtar, saat)
         h = etiket.get(d_arac)
         uyarilar = []
+        if disari & set(self.toplanma_bilgi):
+            n = len(disari & set(self.toplanma_bilgi))
+            uyarilar.append(f"Yetkililerce dolu ya da kapalı bildirilen {n} toplanma alanı rotalara alınmadı.")
         if not Y.graph["merdiven_bilgisi"] and not p["merdiven"]:
             uyarilar.append("Yaya yolu verisi yüklenmediği için merdivenler bilinmiyor; rotada merdiven olabilir.")
         if not cikti:
@@ -717,14 +730,13 @@ class Simulator:
 
     def vatandas_paketi(self):
         """Çevrimdışı kullanım için küçük paket: toplanma alanları, hastaneler, onaylı kapalı yollar."""
-        from datetime import datetime
-
         yollar = json.loads(self.yollar_geojson())["features"]
         kapali = self.onayli_kapali()
+        durum = operasyon.alan_durumlari()
         return temizle({
             "ilce": config.ILCE, "merkez": self.bilgi()["merkez"],
-            "guncelleme": datetime.now().isoformat(timespec="seconds"),
-            "toplanma": [{"ad": b["ad"], "konum": self.nokta(d),
+            "guncelleme": json_depo.simdi_iso(),
+            "toplanma": [{"ad": b["ad"], "konum": self.nokta(d), "durum": durum.get(str(d), {}).get("durum", "acik"),
                           "alan_m2": round(b["alan_m2"]) if b.get("alan_m2") else None,
                           "kapasite_kisi": round(b["alan_m2"] / config.TOPLANMA_M2_KISI) if b.get("alan_m2") else None}
                          for d, b in self.toplanma_bilgi.items()],
@@ -732,6 +744,10 @@ class Simulator:
             "kapali_yollar": {"type": "FeatureCollection", "features": [yollar[p] for p in kapali]},
             "profiller": {k: {"ad": v["ad"], "hiz_kmh": v["hiz_kmh"]} for k, v in config.YURUME_PROFILLERI.items()},
             "bildirim_turleri": bildirim_kayit.TURLER,
+            "duyurular": operasyon.duyurular(),
+            "anket_sorulari": geri_bildirim.SORULAR,
+            "kvkk_iletisim": config.KVKK_ILETISIM or None,
+            "veri_saklama": {"bildirim_istemci_sn": config.BILDIRIM_SINIRI[1]},
         })
 
     # ------------------------------------------------------------------ vatandaş bildirimleri
@@ -744,7 +760,7 @@ class Simulator:
         u, v = uclar
         return indeks.get((min(u, v), max(u, v)))
 
-    def bildirim_ekle(self, lat, lon, tur, aciklama="", foto=None, istemci="?"):
+    def bildirim_ekle(self, lat, lon, tur, aciklama="", foto=None, istemci="?", kuyruktan=False):
         if not self._sinir.izin(istemci):
             raise ValueError("Çok sık bildirim gönderdiniz; birkaç dakika sonra tekrar deneyin.")
         p = self.en_yakin_parca(lat, lon)
@@ -757,7 +773,8 @@ class Simulator:
             raise ValueError("Bildirilen konum bir yola yakın değil; haritada kapalı yolun üzerine dokunun.")
         foto_bayt = bildirim_kayit.foto_coz(foto) if foto else None
         k = bildirim_kayit.ekle({"lat": lat, "lon": lon, "tur": tur, "aciklama": aciklama, "parca": p,
-                                 "uclar": [parca["u"], parca["v"]], "yol_adi": parca["ad"]}, foto_bayt)
+                                 "uclar": [parca["u"], parca["v"]], "yol_adi": parca["ad"],
+                                 "kuyruktan": kuyruktan}, foto_bayt)
         return self._bildirim_cikti(k)
 
     def _bildirim_cikti(self, k):
@@ -832,6 +849,57 @@ class Simulator:
         for y in liste:
             y["tasinan_kisi"] = round(y["tasinan_kisi"])
         return temizle({"hastane": self.h_dugum[hastane], "konum": self.nokta(hastane), "yollar": liste})
+
+    # ------------------------------------------------------------------ pilot: geri bildirim, ölçüm, saha
+
+    def geri_bildirim_ekle(self, cevap, istemci="?"):
+        if not self._anket_siniri.izin(istemci):
+            raise ValueError("Çok sık anket gönderdiniz; birkaç dakika sonra tekrar deneyin.")
+        return geri_bildirim.ekle(cevap)
+
+    def toplanma_durumlari(self):
+        durum = operasyon.alan_durumlari()
+        out = []
+        for d, b in self.toplanma_bilgi.items():
+            k = durum.get(str(d), {})
+            out.append({"dugum": d, "ad": b["ad"], "konum": self.nokta(d), "durum": k.get("durum", "acik"),
+                        "not": k.get("not", ""), "zaman": k.get("zaman")})
+        return temizle(sorted(out, key=lambda a: (a["durum"] == "acik", a["ad"])))
+
+    def alan_durum_degistir(self, dugum, durum, not_=""):
+        if dugum not in self.toplanma_bilgi:
+            raise KeyError(dugum)
+        k = operasyon.alan_durum_yaz(dugum, durum, not_)
+        return {"dugum": dugum, "ad": self.toplanma_bilgi[dugum]["ad"], **k}
+
+    def pilot_ozeti(self):
+        """Pilot ölçümleri: hız ve güvenilirlik (rota), bildirim süreçleri, kullanıcı geri bildirimi."""
+        b = bildirim_kayit.listele()
+        karar_dk = []
+        for k in b:
+            if k.get("karar_zamani") and k.get("olusturma"):
+                fark = json_depo.zaman_coz(k["karar_zamani"]) - json_depo.zaman_coz(k["olusturma"])
+                karar_dk.append(fark.total_seconds() / 60)
+        karar_dk.sort()
+        kararli = [k for k in b if k.get("durum") != "bekliyor"]
+        durum = operasyon.alan_durumlari()
+        return temizle({
+            "olcum": self.olcum.ozet(),
+            "bildirim": {
+                "toplam": len(b), "bekleyen": len(b) - len(kararli),
+                "onaylanan": sum(1 for k in b if k.get("durum") == "onaylandi"),
+                "reddedilen": sum(1 for k in b if k.get("durum") == "reddedildi"),
+                "fotografli": sum(1 for k in b if k.get("foto")),
+                "cevrimdisi_kuyruktan": sum(1 for k in b if k.get("kuyruktan")),
+                "karar_medyan_dk": round(karar_dk[len(karar_dk) // 2], 1) if karar_dk else None,
+            },
+            "geri_bildirim": geri_bildirim.ozet(geri_bildirim.listele()),
+            "saha": {
+                "dolu_alan": sum(1 for k in durum.values() if k.get("durum") == "dolu"),
+                "kapali_alan": sum(1 for k in durum.values() if k.get("durum") == "kapali"),
+                "aktif_duyuru": len(operasyon.duyurular()),
+            },
+        })
 
     # ------------------------------------------------------------------ yönetici özeti
 

@@ -16,13 +16,14 @@ from api import ortam
 ortam.yukle()  # .env, config içe aktarılmadan önce okunmalı (ILCE_PROFILI vb.)
 
 from api import bagimlilik  # noqa: E402
-from api.routers import analiz, bildirimler, canli, harita, planlama, rapor, senaryolar, vatandas  # noqa: E402
+from api.routers import analiz, bildirimler, canli, harita, pilot, planlama, rapor, senaryolar, vatandas  # noqa: E402
 
 
 @asynccontextmanager
 async def omur(app):
     bagimlilik.yukle()  # yol ağı ve veriler bir kez yüklenir
     yield
+    bagimlilik.kapat()
 
 
 app = FastAPI(
@@ -42,7 +43,7 @@ app.add_middleware(
 )
 
 for r in (harita.router, senaryolar.router, analiz.router, planlama.router, canli.router, rapor.router,
-          vatandas.router, bildirimler.router):
+          vatandas.router, bildirimler.router, pilot.router):
     app.include_router(r, prefix="/api")
 
 

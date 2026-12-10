@@ -1,6 +1,6 @@
 """İstek gövdeleri (Swagger'da görünen şemalar)."""
 
-from typing import Dict, List, Literal, Optional
+from typing import Annotated, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -99,6 +99,7 @@ class BildirimGonder(Nokta):
     tur: Literal["yol_kapali", "enkaz", "diger"] = "yol_kapali"
     aciklama: str = Field("", max_length=280)
     foto: Optional[str] = Field(None, max_length=2_200_000, description="data:image/jpeg;base64,... (en fazla 1,5 MB)")
+    kuyruktan: bool = Field(False, description="Çevrimdışıyken yazılıp bağlantı gelince gönderildi")
 
 
 class BildirimDurum(BaseModel):
@@ -109,3 +110,25 @@ class BildirimDurum(BaseModel):
 class HastaneErisim(Senaryo):
     hastane: int = Field(..., description="Hastanenin kavşak kimliği (bilgi.hastaneler[].dugum)")
     adet: int = Field(5, ge=1, le=20)
+
+
+class GeriBildirim(BaseModel):
+    puanlar: Dict[Literal["kolay", "guven", "kullanir"], Optional[Annotated[int, Field(ge=1, le=5)]]] = Field(
+        default_factory=dict, description="Soru başına 1–5 puan")
+    yorum: str = Field("", max_length=500)
+    profil: Optional[Literal["standart", "yasli", "tekerlekli"]] = None
+    cihaz: Optional[Literal["telefon", "bilgisayar"]] = None
+    rota_gosterildi: bool = False
+
+
+class AlanDurum(BaseModel):
+    durum: Literal["acik", "dolu", "kapali"]
+    not_: str = Field("", max_length=140, alias="not")
+
+    model_config = {"populate_by_name": True}
+
+
+class Duyuru(BaseModel):
+    metin: str = Field(..., min_length=1, max_length=280)
+    seviye: Literal["bilgi", "uyari", "acil"] = "bilgi"
+    sure_saat: Optional[float] = Field(None, gt=0, le=720, description="Boşsa süresiz")

@@ -15,6 +15,10 @@ config.BILDIRIM_DOSYASI = _os.path.join(tmp, "bildirimler.json")
 config.BILDIRIM_FOTO_KLASORU = _os.path.join(tmp, "foto")
 config.HASAR_DOSYASI = _os.path.join(tmp, "deprem_senaryosu.csv")
 config.YAS_DOSYASI = _os.path.join(tmp, "yas.csv")
+config.OLCUM_DOSYASI = _os.path.join(tmp, "olcum.json")
+config.ALAN_DURUM_DOSYASI = _os.path.join(tmp, "toplanma_durum.json")
+config.DUYURU_DOSYASI = _os.path.join(tmp, "duyurular.json")
+config.GERI_BILDIRIM_DOSYASI = _os.path.join(tmp, "anket.json")
 
 import hasar
 import ozet_metin

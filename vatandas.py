@@ -7,8 +7,11 @@ Yaya ağı:
 
 Kapalı araç yolları yaya ağında da kapanır: aynı ağdan türetilmişse aynı kavşak çiftleri,
 ayrı yaya ağında ise kapalı yolun YAYA_KAPATMA_MESAFESI_M yakınındaki yaya parçaları.
+
+Her rota için yazılı, adım adım yürüme tarifi de üretilir (yol adları ve dönüş yönleri).
 """
 
+import ast
 import math
 
 import networkx as nx
@@ -29,11 +32,25 @@ def _merdiven_mi(veri):
     return "steps" in str(veri.get("highway", ""))
 
 
+def _ilk_deger(x):
+    """OSM etiketi liste olabilir (graphml'de "['A', 'B']" metni olarak da gelir): ilk değer ya da None."""
+    if isinstance(x, str) and x.startswith("["):
+        try:
+            x = ast.literal_eval(x)
+        except (ValueError, SyntaxError):
+            return x
+    if isinstance(x, (list, tuple)):
+        x = x[0] if x else None
+    if x is None or (isinstance(x, float) and math.isnan(x)):
+        return None
+    return str(x).strip() or None
+
+
 def yaya_grafi(G_arac=None, G_yaya=None):
     """Yönsüz, sade (paralel kenarsız) yaya grafı.
 
     Kenar alanları: uzunluk (m), merdiven (bool), merdivensiz (m; parça yalnız merdivense None),
-    geo ([[lat, lon], ...] çizim için; yoksa yok).
+    geo ([[lat, lon], ...] çizim için; yoksa yok), ad (yol adı ya da None), tur (OSM highway).
     """
     kaynak = G_yaya if G_yaya is not None else G_arac
     Y = nx.Graph()
@@ -47,15 +64,17 @@ def yaya_grafi(G_arac=None, G_yaya=None):
         merdiven = G_yaya is not None and _merdiven_mi(veri)
         geo = veri.get("geometry")
         cizgi = [[round(y, 6), round(x, 6)] for x, y in geo.coords] if geo is not None else None
+        ad, tur = _ilk_deger(veri.get("name")), _ilk_deger(veri.get("highway"))
         if Y.has_edge(u, v):
             k = Y[u][v]
             if uz < k["uzunluk"]:
-                k["uzunluk"], k["geo"] = uz, cizgi
+                k["uzunluk"], k["geo"], k["ad"], k["tur"] = uz, cizgi, ad or k["ad"], tur
             k["merdiven"] = k["merdiven"] and merdiven  # merdivensiz bir paralel yol varsa geçilebilir
             if not merdiven:
                 k["merdivensiz"] = uz if k["merdivensiz"] is None else min(k["merdivensiz"], uz)
         else:
-            Y.add_edge(u, v, uzunluk=uz, merdiven=merdiven, merdivensiz=None if merdiven else uz, geo=cizgi)
+            Y.add_edge(u, v, uzunluk=uz, merdiven=merdiven, merdivensiz=None if merdiven else uz, geo=cizgi,
+                       ad=ad, tur=tur)
     Y.graph["merdiven_bilgisi"] = G_yaya is not None
     Y.graph["ayri_ag"] = G_yaya is not None
     return Y
@@ -166,11 +185,11 @@ def _cizgi(Y, yol):
 
 
 def yurume_rotalari(Y, baslangic, hedefler, kapali_yaya=(), merdiven_serbest=True, hiz_kmh=4.0,
-                    rota_sayisi=3, ceza=4.0):
+                    rota_sayisi=3, ceza=4.0, baslangic_m=0.0):
     """Başlangıçtan toplanma alanlarına en iyi `rota_sayisi` yürüyüş rotası (ceza yöntemiyle alternatif).
 
-    hedefler: {dugum: ad}. Dönüş: [{"dugumler", "hedef_dugum", "hedef", "mesafe_m", "dakika",
-    "merdiven", "koordinatlar"}]
+    hedefler: {dugum: ad}. baslangic_m: tıklanan nokta ile yol ağı arasındaki mesafe (tarifin ilk adımı).
+    Dönüş: [{"dugumler", "hedef_dugum", "hedef", "mesafe_m", "dakika", "merdiven", "koordinatlar", "tarif"}]
     """
     D = _calisma_grafi(Y, kapali_yaya, merdiven_serbest)
     hedef = {d: ad for d, ad in hedefler.items() if d in D}
@@ -196,9 +215,127 @@ def yurume_rotalari(Y, baslangic, hedefler, kapali_yaya=(), merdiven_serbest=Tru
                 "dakika": round(uz / hiz, 1),
                 "merdiven": any(Y[a][b]["merdiven"] for a, b in zip(yol, yol[1:])),
                 "koordinatlar": _cizgi(Y, yol),
+                "tarif": tarif(Y, yol, hedef[yol[-1]], baslangic_m),
             })
             if len(rotalar) == rota_sayisi:
                 break
         for a, b in zip(yol, yol[1:]):
             D[a][b]["w"] *= ceza
     return sorted(rotalar, key=lambda r: r["dakika"])
+
+
+# ------------------------------------------------------------ adım adım tarif
+
+YOL_TURLERI = {"footway": "yaya yolu", "pedestrian": "yaya bölgesi", "steps": "merdiven", "path": "patika",
+               "cycleway": "bisiklet yolu", "living_street": "yaya öncelikli sokak", "service": "servis yolu",
+               "track": "toprak yol", "corridor": "geçit"}
+KISA_PARCA_M = 15     # bundan kısa adsız parçalar ayrı adım olmaz (kaldırım geçişleri vb.)
+DUZ_ACI, HAFIF_ACI, GERI_ACI = 30, 60, 150
+
+
+def _yonlu_geo(Y, a, b):
+    """a'dan b'ye giden kenarın nokta dizisi [[lat, lon], ...]."""
+    pa = [Y.nodes[a]["y"], Y.nodes[a]["x"]]
+    g = Y[a][b].get("geo") or [pa, [Y.nodes[b]["y"], Y.nodes[b]["x"]]]
+    uzak = lambda p: (p[0] - pa[0]) ** 2 + (p[1] - pa[1]) ** 2  # noqa: E731
+    return g if uzak(g[0]) <= uzak(g[-1]) else g[::-1]
+
+
+def _aci(p, q):
+    """p'den q'ya yön (kuzeyden saat yönünde derece) ya da aynı noktaysa None."""
+    dy = q[0] - p[0]
+    dx = (q[1] - p[1]) * math.cos(math.radians((p[0] + q[0]) / 2))
+    if abs(dx) < 1e-9 and abs(dy) < 1e-9:
+        return None
+    return math.degrees(math.atan2(dx, dy))
+
+
+def _uzunluk_yazi(m):
+    if m >= 1000:
+        return f"{m / 1000:.1f} km".replace(".", ",")
+    return f"{max(10, int(round(m / 10.0)) * 10)} m"
+
+
+def _buyuk_harfle(s):
+    """Türkçe ilk harf büyütme (i → İ)."""
+    return ({"i": "İ", "ı": "I"}.get(s[0]) or s[0].upper()) + s[1:] if s else s
+
+
+def _etiket(ad, tur):
+    return ad or YOL_TURLERI.get(tur or "", "isimsiz yol")
+
+
+def _birlestir(on, arka):
+    """Ardışık iki grubu tek grupta toplar (önceki grubun adı ve türü kalır)."""
+    return {**on, "uz": on["uz"] + arka["uz"], "son": arka["son"], "merdiven": on["merdiven"] or arka["merdiven"]}
+
+
+def _gruplar(Y, yol):
+    """Ardışık kenarları aynı yol adına / türüne göre gruplar; kısa adsız parçaları komşusuna katar."""
+    gruplar = []
+    for a, b in zip(yol, yol[1:]):
+        e = Y[a][b]
+        g = _yonlu_geo(Y, a, b)
+        yeni = {"etiket": _etiket(e.get("ad"), e.get("tur")), "adli": bool(e.get("ad")), "uz": e["uzunluk"],
+                "ilk": g, "son": g, "merdiven": e["merdiven"] or e.get("tur") == "steps"}
+        if gruplar and gruplar[-1]["etiket"] == yeni["etiket"]:
+            gruplar[-1] = _birlestir(gruplar[-1], yeni)
+        else:
+            gruplar.append(yeni)
+    i = 0
+    while len(gruplar) > 1 and i < len(gruplar):
+        s = gruplar[i]
+        if s["uz"] >= KISA_PARCA_M or s["adli"] or s["merdiven"]:
+            i += 1
+            continue
+        if i > 0:
+            gruplar[i - 1] = _birlestir(gruplar[i - 1], s)
+        else:
+            gruplar[1] = {**_birlestir(s, gruplar[1]), "etiket": gruplar[1]["etiket"], "adli": gruplar[1]["adli"]}
+        del gruplar[i]
+        # kısa parça kalkınca aynı yolun iki parçası yan yana gelebilir
+        if 0 < i < len(gruplar) and gruplar[i - 1]["etiket"] == gruplar[i]["etiket"]:
+            gruplar[i - 1] = _birlestir(gruplar[i - 1], gruplar[i])
+            del gruplar[i]
+    return gruplar
+
+
+def _govde(s):
+    m = _uzunluk_yazi(s["uz"])
+    if s["etiket"] == "merdiven":
+        return f"merdivenleri kullanarak {m} ilerleyin"
+    ek = " (merdivenli)" if s["merdiven"] else ""
+    return f"{s['etiket']} boyunca {m} yürüyün{ek}" if s["adli"] else f"{s['etiket']} üzerinden {m} yürüyün{ek}"
+
+
+def _donus(fark):
+    if fark is None or abs(fark) < DUZ_ACI:
+        return "duz", "Düz devam edin"
+    taraf, yon = ("sağa", "sag") if fark > 0 else ("sola", "sol")
+    if abs(fark) >= GERI_ACI:
+        return "geri", "Geri dönün"
+    if abs(fark) < HAFIF_ACI:
+        return f"hafif_{yon}", f"Hafif {taraf} dönün"
+    return yon, f"{taraf.capitalize()} dönün"
+
+
+def tarif(Y, yol, hedef_ad, baslangic_m=0.0):
+    """Yürüme tarifi: [{"yon": basla|duz|sag|sol|hafif_sag|hafif_sol|geri|var, "metin", "mesafe_m"}]."""
+    adimlar = []
+    if baslangic_m >= 25:
+        metin = f"Önce en yakın yola çıkın (yaklaşık {_uzunluk_yazi(baslangic_m)})."
+        adimlar.append({"yon": "basla", "metin": metin, "mesafe_m": round(baslangic_m)})
+    onceki = None
+    for s in _gruplar(Y, yol):
+        govde = _govde(s)
+        if onceki is None:
+            adimlar.append({"yon": "basla", "metin": f"{_buyuk_harfle(govde)}.", "mesafe_m": round(s["uz"])})
+        else:
+            a1 = _aci(onceki["son"][-2], onceki["son"][-1])
+            a2 = _aci(s["ilk"][0], s["ilk"][1])
+            fark = None if a1 is None or a2 is None else (a2 - a1 + 180) % 360 - 180
+            yon, soz = _donus(fark)
+            adimlar.append({"yon": yon, "metin": f"{soz}, {govde}.", "mesafe_m": round(s["uz"])})
+        onceki = s
+    adimlar.append({"yon": "var", "metin": f"{hedef_ad} toplanma alanına vardınız.", "mesafe_m": 0})
+    return adimlar
