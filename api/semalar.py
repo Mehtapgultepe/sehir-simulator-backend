@@ -100,6 +100,8 @@ class BildirimGonder(Nokta):
     aciklama: str = Field("", max_length=280)
     foto: Optional[str] = Field(None, max_length=2_200_000, description="data:image/jpeg;base64,... (en fazla 1,5 MB)")
     kuyruktan: bool = Field(False, description="Çevrimdışıyken yazılıp bağlantı gelince gönderildi")
+    mahsur: Optional[Literal["evet", "hayir", "bilinmiyor"]] = Field(
+        None, description="Enkaz bildiriminde: altında kalan olabilir mi?")
 
 
 class BildirimDurum(BaseModel):
@@ -161,3 +163,21 @@ class Tatbikat(BaseModel):
     duyuru: bool = Field(True, description="Acil tatbikat duyurusu yayınla")
     uyari: bool = Field(True, description="Duyuruyu abone telefonlara anlık uyarı olarak gönder")
     tohum: Optional[int] = Field(None, description="Aynı tatbikatı tekrarlamak için rastgelelik tohumu")
+
+
+class IhtiyacBildir(BaseModel):
+    kisi: int = Field(..., ge=0, le=200000, description="Alandaki kişi sayısı (yaklaşık)")
+    kirilgan: Optional[int] = Field(None, ge=0, le=200000, description="Bakıma ihtiyacı olan (yaşlı, engelli, bebek)")
+    ihtiyaclar: Dict[Literal["su", "gida", "battaniye", "cadir", "ilac", "bebek", "hijyen", "enerji"],
+                     Literal[0, 1, 2]] = Field(default_factory=dict, description="0 yeterli, 1 az, 2 acil")
+    not_: str = Field("", max_length=200, alias="not")
+
+    model_config = {"populate_by_name": True}
+
+
+class AramaKurtarma(BaseModel):
+    durum: Literal["yeni", "atandi", "mudahalede", "tamamlandi"]
+    ekip: Optional[str] = Field(None, max_length=40)
+    not_: str = Field("", max_length=200, alias="not")
+
+    model_config = {"populate_by_name": True}

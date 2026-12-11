@@ -23,6 +23,7 @@ config.OLCUM_DOSYASI = _os.path.join(tmp, "olcum.json")
 config.VAPID_DOSYASI = _os.path.join(tmp, "vapid.json")
 config.ABONELIK_DOSYASI = _os.path.join(tmp, "abonelikler.json")
 config.TATBIKAT_DOSYASI = _os.path.join(tmp, "tatbikat.json")
+config.IHTIYAC_DOSYASI = _os.path.join(tmp, "ihtiyaclar.json")
 
 import bildirim_kayit
 from _sehir import ADIM, N, gdf, izgara, nufus

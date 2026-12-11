@@ -22,6 +22,7 @@ config.GERI_BILDIRIM_DOSYASI = _os.path.join(tmp, "anket.json")
 config.VAPID_DOSYASI = _os.path.join(tmp, "vapid.json")
 config.ABONELIK_DOSYASI = _os.path.join(tmp, "abonelikler.json")
 config.TATBIKAT_DOSYASI = _os.path.join(tmp, "tatbikat.json")
+config.IHTIYAC_DOSYASI = _os.path.join(tmp, "ihtiyaclar.json")
 
 import hasar
 import ozet_metin

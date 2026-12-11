@@ -1,8 +1,7 @@
 """Vatandaş "yol kapalı" bildirimleri.
 
-Gönderme herkese açıktır (kötüye kullanıma karşı istemci başına sınır var). Listeleme, fotoğraf,
-onay/ret ve silme yöneticiye aittir: YONETICI_ANAHTARI ortam değişkeni verilmişse istek
-`X-Yonetici-Anahtari` başlığında aynı anahtarı taşımalıdır (yerel kullanımda boş bırakılabilir).
+Gönderme herkese açıktır (kötüye kullanıma karşı istemci başına sınır var). Listeleme, onay/ret ve silme
+yöneticiye aittir; fotoğrafı saha görevlisi de görebilir (arama-kurtarma). Anahtarlar için bkz. api/yetki.py.
 """
 
 from typing import Optional
@@ -13,14 +12,14 @@ from fastapi.responses import FileResponse
 import bildirim_kayit
 from api.bagimlilik import sim
 from api.semalar import BildirimDurum, BildirimGonder
-from api.yetki import istemci, yonetici
+from api.yetki import gorevli, istemci, yonetici
 
 router = APIRouter(prefix="/bildirimler", tags=["Vatandaş bildirimleri"])
 
 
 @router.post("", summary="Yol kapalı bildirimi gönder (konum, tür, açıklama, isteğe bağlı fotoğraf)")
 def gonder(g: BildirimGonder, request: Request, s=Depends(sim)):
-    return s.bildirim_ekle(g.lat, g.lon, g.tur, g.aciklama, g.foto, istemci(request), g.kuyruktan)
+    return s.bildirim_ekle(g.lat, g.lon, g.tur, g.aciklama, g.foto, istemci(request), g.kuyruktan, g.mahsur)
 
 
 @router.get("", summary="Bildirimler (yönetici)", dependencies=[Depends(yonetici)])
@@ -33,7 +32,8 @@ def onayli_kapali(s=Depends(sim)):
     return {"parcalar": s.onayli_kapali()}
 
 
-@router.get("/{kimlik}/foto", summary="Bildirim fotoğrafı (yönetici)", dependencies=[Depends(yonetici)])
+@router.get("/{kimlik}/foto", summary="Bildirim fotoğrafı (yönetici ya da saha görevlisi)",
+            dependencies=[Depends(gorevli)])
 def foto(kimlik: str):
     yol = bildirim_kayit.foto_yolu(kimlik)
     if not yol:

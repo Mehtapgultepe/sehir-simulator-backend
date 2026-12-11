@@ -131,6 +131,8 @@ VAPID_ILETISIM = os.getenv("VAPID_ILETISIM", "")
 # Tatbikat: başlatılınca kapanan yollar, dolu işaretlenen alan ve duyuru burada tutulur (bitirince geri alınır)
 TATBIKAT_DOSYASI = f"{VERI_KLASORU}/tatbikat.json"
 TATBIKAT_DUYURU_SAAT = 2
+# Saha: toplanma alanı ihtiyaçları (alan görevlileri bildirir)
+IHTIYAC_DOSYASI = f"{VERI_KLASORU}/ihtiyaclar.json"
 
 # ---- Yönetici özeti ----
 # ANTHROPIC_API_KEY varsa özet yapay zekâ ile yazılır; yoksa ya da hata olursa kural tabanlı özet döner.

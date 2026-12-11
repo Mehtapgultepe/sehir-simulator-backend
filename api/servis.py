@@ -14,11 +14,13 @@ from collections import OrderedDict
 import networkx as nx
 
 import anlik_uyari
+import arama_kurtarma
 import bildirim_kayit
 import bolum
 import config
 import geri_bildirim
 import hasar
+import ihtiyac
 import json_depo
 import operasyon
 import senaryo_kayit
@@ -152,6 +154,7 @@ class Simulator:
         self._sinir = bildirim_kayit.HizSiniri(*config.BILDIRIM_SINIRI)
         self._anket_siniri = bildirim_kayit.HizSiniri(*config.GERI_BILDIRIM_SINIRI)
         self.olcum = Olcumler(config.OLCUM_DOSYASI)
+        self._nufus_bulucu = None  # arama-kurtarma: bildirim çevresindeki nüfus
         self._sure = Onbellek(48)
         self._hsure = Onbellek(8)
         self.canli = CanliTrafik(G, getir=canli_getir)
@@ -527,7 +530,8 @@ class Simulator:
         for r in sonuc["hastaneler"]:
             r["konum"] = self.nokta(r["dugum"])
         return temizle({"var": True, "talep_yuzde": talep_yuzde, "bos_yuzde": bos_yuzde,
-                        "talep_kaynagi": "İBB ağır yaralı tahmini" if talep is not None else "Nüfus oranı (varsayım)",
+                        "talep_kaynagi": ("İBB ağır yaralı tahmini" if talep is not None
+                                          else "Nüfus oranı (varsayım)"),
                         **sonuc})
 
     # ------------------------------------------------------------------ planlama: afet
@@ -722,7 +726,8 @@ class Simulator:
             uyarilar.append("Yaya yolu verisi yüklenmediği için merdivenler bilinmiyor; rotada merdiven olabilir.")
             kodlar.append({"kod": "merdiven_bilinmiyor"})
         if not cikti:
-            uyarilar.append("Açık bir yürüyüş yolu bulunamadı. Yetkililerin yönlendirmesini bekleyin ve 112'yi arayın.")
+            uyarilar.append("Açık bir yürüyüş yolu bulunamadı. "
+                            "Yetkililerin yönlendirmesini bekleyin ve 112'yi arayın.")
             kodlar.append({"kod": "rota_yok"})
         if h is None:
             uyarilar.append("Bu noktadan araçla hiçbir hastaneye ulaşılamıyor.")
@@ -771,7 +776,7 @@ class Simulator:
         u, v = uclar
         return indeks.get((min(u, v), max(u, v)))
 
-    def bildirim_ekle(self, lat, lon, tur, aciklama="", foto=None, istemci="?", kuyruktan=False):
+    def bildirim_ekle(self, lat, lon, tur, aciklama="", foto=None, istemci="?", kuyruktan=False, mahsur=None):
         if not self._sinir.izin(istemci):
             raise ValueError("Çok sık bildirim gönderdiniz; birkaç dakika sonra tekrar deneyin.")
         p = self.en_yakin_parca(lat, lon)
@@ -785,7 +790,7 @@ class Simulator:
         foto_bayt = bildirim_kayit.foto_coz(foto) if foto else None
         k = bildirim_kayit.ekle({"lat": lat, "lon": lon, "tur": tur, "aciklama": aciklama, "parca": p,
                                  "uclar": [parca["u"], parca["v"]], "yol_adi": parca["ad"],
-                                 "kuyruktan": kuyruktan}, foto_bayt)
+                                 "kuyruktan": kuyruktan, "mahsur": mahsur}, foto_bayt)
         return self._bildirim_cikti(k)
 
     def _bildirim_cikti(self, k):
@@ -910,13 +915,81 @@ class Simulator:
                 "kapali_alan": sum(1 for k in durum.values() if k.get("durum") == "kapali"),
                 "aktif_duyuru": len(operasyon.duyurular()),
                 "anlik_uyari_abone": anlik_uyari.abone_sayisi() if anlik_uyari.acik_mi() else 0,
+                "ihtiyac_raporlu_alan": len(ihtiyac.son_durumlar()),
             },
+            "arama_kurtarma": (lambda ak: {**ak["sayilar"], "atama_medyan_dk": ak["atama_medyan_dk"],
+                                           "tamamlama_medyan_dk": ak["tamamlama_medyan_dk"]})(self.arama_kurtarma()),
         })
+
+    # ------------------------------------------------------------------ saha: toplanma alanı ihtiyaçları
+
+    def _kapasite(self, d):
+        alan = self.toplanma_bilgi[d].get("alan_m2")
+        return round(alan / config.TOPLANMA_M2_KISI) if alan else None
+
+    def ihtiyac_bildir(self, dugum, kisi, ihtiyaclar, kirilgan=None, not_=""):
+        """Görevli bildirimi. Kişi sayısı alanın kapasitesine ulaşırsa alan kendiliğinden "dolu" işaretlenir
+        (vatandaş rotaları başka alana yönlenir); açmak yöneticinin kararıdır."""
+        if dugum not in self.toplanma_bilgi:
+            raise KeyError(dugum)
+        k = ihtiyac.bildir(dugum, kisi, ihtiyaclar, kirilgan, not_)
+        kap = self._kapasite(dugum)
+        otomatik_dolu = False
+        if kap and kisi >= kap and str(dugum) not in operasyon.alan_durumlari():
+            operasyon.alan_durum_yaz(dugum, "dolu", "Görevli: kapasite doldu")
+            otomatik_dolu = True
+        return {**k, "dugum": dugum, "ad": self.toplanma_bilgi[dugum]["ad"], "kapasite_kisi": kap,
+                "otomatik_dolu": otomatik_dolu}
+
+    def ihtiyac_tablosu(self):
+        sonlar = ihtiyac.son_durumlar()
+        durum = operasyon.alan_durumlari()
+        satirlar = []
+        for d, b in self.toplanma_bilgi.items():
+            s = sonlar.get(str(d))
+            kap = self._kapasite(d)
+            satirlar.append({
+                "dugum": d, "ad": b["ad"], "konum": self.nokta(d), "durum": durum.get(str(d), {}).get("durum", "acik"),
+                "kapasite_kisi": kap, "kisi": s["kisi"] if s else None, "kirilgan": s.get("kirilgan") if s else None,
+                "doluluk": round(100 * s["kisi"] / kap) if s and kap else None,
+                "ihtiyaclar": s["ihtiyaclar"] if s else {}, "not": s["not"] if s else "",
+                "zaman": s["zaman"] if s else None, "aciliyet": ihtiyac.aciliyet(s),
+            })
+        satirlar.sort(key=lambda r: (r["zaman"] is None, -r["aciliyet"], -(r["doluluk"] or 0), r["ad"]))
+        return temizle({"alanlar": satirlar, "ozet": ihtiyac.ozet(sonlar), "kategoriler": ihtiyac.KATEGORILER,
+                        "duzeyler": ihtiyac.DUZEYLER})
+
+    # ------------------------------------------------------------------ saha: arama-kurtarma
+
+    def _yakin_nufus(self, lat, lon):
+        if not self.nufus:
+            return 0
+        if self._nufus_bulucu is None:
+            self._nufus_bulucu = NoktaBulucu(self.G)
+        dn = self.nufus["dugum_nufus"]
+        return sum(dn.get(d, 0) for d in self._nufus_bulucu.yaricap_icinde(lat, lon, arama_kurtarma.YAKIN_NUFUS_M))
+
+    def arama_kurtarma(self, durum=None):
+        """Enkaz bildirimleri öncelik sırasıyla; durum sayıları, ekipler, atama/tamamlama süreleri."""
+        tum = arama_kurtarma.liste(bildirim_kayit.listele(), self._yakin_nufus)
+        liste = [b for b in tum if b["ak_durum"] == durum] if durum else tum
+        ek = ("oncelik", "gerekce", "yakin_bildirim", "yakin_nufus", "ak_durum", "ekip", "ak_gecmis")
+        return temizle({
+            "bildirimler": [self._bildirim_cikti(b) | {k: b[k] for k in ek} for b in liste],
+            "sayilar": {k: sum(1 for b in tum if b["ak_durum"] == k) for k in bildirim_kayit.AK_DURUMLARI},
+            "durumlar": bildirim_kayit.AK_DURUMLARI,
+            "ekipler": sorted({b["ekip"] for b in tum if b.get("ekip")}),
+            **arama_kurtarma.sureler(tum),
+        })
+
+    def arama_kurtarma_guncelle(self, kimlik, durum, ekip=None, not_=""):
+        k = bildirim_kayit.ak_guncelle(kimlik, durum, ekip, not_)
+        return self._bildirim_cikti(k) if k else None
 
     # ------------------------------------------------------------------ tatbikat (tek tıkla deprem senaryosu)
 
     def isletme_kapali(self):
-        """Vatandaş rotalarında kapalı sayılan parçalar: onaylı bildirimler + süren tatbikatın kapattıkları."""
+        """Vatandaş rotalarında kapalı sayılan parçalar: onaylı bildirimler ve süren tatbikat."""
         t = operasyon.tatbikat_durumu()
         tat = {self._parca_eslestir(u) for u in t.get("uclar", [])} if t["aktif"] else set()
         return sorted((set(self.onayli_kapali()) | tat) - {None})

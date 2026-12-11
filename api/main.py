@@ -16,7 +16,8 @@ from api import ortam
 ortam.yukle()  # .env, config içe aktarılmadan önce okunmalı (ILCE_PROFILI vb.)
 
 from api import bagimlilik  # noqa: E402
-from api.routers import analiz, bildirimler, canli, harita, pilot, planlama, rapor, senaryolar, vatandas  # noqa: E402
+from api.routers import (analiz, bildirimler, canli, harita, pilot, planlama, rapor, saha,  # noqa: E402
+                         senaryolar, vatandas)
 
 
 @asynccontextmanager
@@ -43,7 +44,7 @@ app.add_middleware(
 )
 
 for r in (harita.router, senaryolar.router, analiz.router, planlama.router, canli.router, rapor.router,
-          vatandas.router, bildirimler.router, pilot.router):
+          vatandas.router, bildirimler.router, pilot.router, saha.router):
     app.include_router(r, prefix="/api")
 
 

@@ -102,6 +102,13 @@ class NoktaBulucu:
         i = min(range(len(self.konum)), key=lambda j: mesafe_m(lat, lon, *self.konum[j]))
         return self.dugumler[i], mesafe_m(lat, lon, *self.konum[i])
 
+    def yaricap_icinde(self, lat, lon, r_m):
+        """r_m metre içindeki düğümler."""
+        if self.agac is not None:
+            i = self.agac.query_radius([[math.radians(lat), math.radians(lon)]], r=r_m / DUNYA_R)[0]
+            return [self.dugumler[int(j)] for j in i]
+        return [d for d, k in zip(self.dugumler, self.konum) if mesafe_m(lat, lon, *k) <= r_m]
+
 
 def kapali_yaya_kenarlari(Y, kapali_arac_kenarlari, G_arac, yakinlik_m=12.0):
     """Kapalı araç yollarının yaya ağındaki karşılığı: [(u, v), ...].

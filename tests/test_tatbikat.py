@@ -14,7 +14,7 @@ for ad, dosya in [("GERI_BILDIRIM_DOSYASI", "anket.json"), ("ALAN_DURUM_DOSYASI"
                   ("HASTANE_KAPASITE_DOSYASI", "kap.csv"), ("BINA_DOSYASI", "yok.csv"), ("YAS_DOSYASI", "yas.csv"),
                   ("TOPLANMA_ALAN_DOSYASI", "toplanma_alan.csv"), ("HASAR_DOSYASI", "yok_hasar.csv"),
                   ("VAPID_DOSYASI", "vapid.json"), ("ABONELIK_DOSYASI", "abonelikler.json"),
-                  ("TATBIKAT_DOSYASI", "tatbikat.json")]:
+                  ("TATBIKAT_DOSYASI", "tatbikat.json"), ("IHTIYAC_DOSYASI", "ihtiyaclar.json")]:
     setattr(config, ad, _os.path.join(tmp, dosya))
 
 import anlik_uyari as au

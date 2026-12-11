@@ -21,6 +21,9 @@ import json_depo
 
 DURUMLAR = ("bekliyor", "onaylandi", "reddedildi")
 TURLER = {"yol_kapali": "Yol kapalı", "enkaz": "Enkaz / çökme", "diger": "Diğer engel"}
+MAHSUR = ("evet", "hayir", "bilinmiyor")  # enkaz bildiriminde: altında kalan olabilir mi?
+# Arama-kurtarma: enkaz bildirimlerinin saha durumu (yetkili onayından bağımsız)
+AK_DURUMLARI = {"yeni": "Yeni", "atandi": "Ekip atandı", "mudahalede": "Müdahalede", "tamamlandi": "Tamamlandı"}
 _kilit = threading.Lock()
 
 
@@ -92,6 +95,7 @@ def ekle(kayit, foto=None, dosya=None, foto_klasoru=None):
         "yol_adi": kayit.get("yol_adi") or "",
         "foto": foto is not None,
         "kuyruktan": bool(kayit.get("kuyruktan")),  # çevrimdışıyken yazılıp bağlantı gelince gönderildi
+        "mahsur": kayit.get("mahsur") if tur == "enkaz" and kayit.get("mahsur") in MAHSUR else None,
         "karar_zamani": None,
         "karar_notu": "",
     }
@@ -130,6 +134,28 @@ def durum_degistir(kimlik, durum, karar_notu="", dosya=None):
         k["durum"] = durum
         k["karar_zamani"] = None if durum == "bekliyor" else json_depo.simdi_iso()
         k["karar_notu"] = " ".join(str(karar_notu).split())[:200]
+        _yaz(dosya, kayitlar)
+    return k
+
+
+def ak_guncelle(kimlik, durum, ekip=None, not_="", dosya=None):
+    """Arama-kurtarma durumu; her değişiklik geçmişe eklenir (kim/ne zaman ne yaptı, en fazla 30 adım)."""
+    if durum not in AK_DURUMLARI:
+        raise BildirimHatasi("Geçersiz arama-kurtarma durumu.")
+    dosya = dosya or config.BILDIRIM_DOSYASI
+    with _kilit:
+        kayitlar = _oku(dosya)
+        k = next((x for x in kayitlar if x.get("id") == kimlik), None)
+        if k is None:
+            return None
+        if k.get("tur") != "enkaz":
+            raise BildirimHatasi("Arama-kurtarma yalnız enkaz bildirimleri içindir.")
+        if ekip is not None:
+            k["ekip"] = " ".join(str(ekip).split())[:40]
+        adim = {"durum": durum, "ekip": k.get("ekip", ""), "not": " ".join(str(not_ or "").split())[:200],
+                "zaman": json_depo.simdi_iso()}
+        k["ak_durum"] = durum
+        k["ak_gecmis"] = (k.get("ak_gecmis") or [])[-29:] + [adim]
         _yaz(dosya, kayitlar)
     return k
 

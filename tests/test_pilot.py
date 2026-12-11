@@ -24,6 +24,7 @@ config.TOPLANMA_ALAN_DOSYASI = _os.path.join(tmp, "toplanma_alan.csv")
 config.VAPID_DOSYASI = _os.path.join(tmp, "vapid.json")
 config.ABONELIK_DOSYASI = _os.path.join(tmp, "abonelikler.json")
 config.TATBIKAT_DOSYASI = _os.path.join(tmp, "tatbikat.json")
+config.IHTIYAC_DOSYASI = _os.path.join(tmp, "ihtiyaclar.json")
 
 import bildirim_kayit
 import geri_bildirim as gb
@@ -196,7 +197,8 @@ po = J(s.pilot_ozeti())
 assert po["bildirim"]["toplam"] == 2 and po["bildirim"]["onaylanan"] == 1 and po["bildirim"]["bekleyen"] == 1
 assert po["bildirim"]["cevrimdisi_kuyruktan"] == 1 and po["bildirim"]["karar_medyan_dk"] is not None
 assert po["geri_bildirim"]["toplam"] == 2 + config.GERI_BILDIRIM_SINIRI[0] + 1
-assert po["saha"] == {"dolu_alan": 0, "kapali_alan": 0, "aktif_duyuru": 2, "anlik_uyari_abone": 0}
+assert po["saha"] == {"dolu_alan": 0, "kapali_alan": 0, "aktif_duyuru": 2, "anlik_uyari_abone": 0,
+                     "ihtiyac_raporlu_alan": 0}
 assert po["olcum"]["rota_istegi"] == 0   # sayaçlar API katmanında artar (bkz. api/routers/vatandas.py)
 assert bildirim_kayit.getir(b1["id"])["kuyruktan"] is True
 
