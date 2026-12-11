@@ -123,6 +123,14 @@ ALAN_DURUM_DOSYASI = f"{VERI_KLASORU}/toplanma_durum.json"
 DUYURU_DOSYASI = f"{VERI_KLASORU}/duyurular.json"
 # Vatandaş sayfasındaki aydınlatma metninde gösterilecek iletişim adresi (KVKK başvuruları için)
 KVKK_ILETISIM = os.getenv("KVKK_ILETISIM", "")
+# Telefona anlık uyarı (Web Push): anahtar çifti ilk kullanımda üretilir; VAPID_ILETISIM push servisleri için
+# yönetici iletişim adresi (mailto: ya da https:), boşsa KVKK_ILETISIM kullanılır
+VAPID_DOSYASI = f"{VERI_KLASORU}/vapid.json"
+ABONELIK_DOSYASI = f"{VERI_KLASORU}/abonelikler.json"
+VAPID_ILETISIM = os.getenv("VAPID_ILETISIM", "")
+# Tatbikat: başlatılınca kapanan yollar, dolu işaretlenen alan ve duyuru burada tutulur (bitirince geri alınır)
+TATBIKAT_DOSYASI = f"{VERI_KLASORU}/tatbikat.json"
+TATBIKAT_DUYURU_SAAT = 2
 
 # ---- Yönetici özeti ----
 # ANTHROPIC_API_KEY varsa özet yapay zekâ ile yazılır; yoksa ya da hata olursa kural tabanlı özet döner.

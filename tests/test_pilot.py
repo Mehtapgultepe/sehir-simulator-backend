@@ -21,6 +21,9 @@ config.HASTANE_KAPASITE_DOSYASI = _os.path.join(tmp, "kap.csv")
 config.BINA_DOSYASI = _os.path.join(tmp, "yok.csv")
 config.YAS_DOSYASI = _os.path.join(tmp, "yas.csv")
 config.TOPLANMA_ALAN_DOSYASI = _os.path.join(tmp, "toplanma_alan.csv")
+config.VAPID_DOSYASI = _os.path.join(tmp, "vapid.json")
+config.ABONELIK_DOSYASI = _os.path.join(tmp, "abonelikler.json")
+config.TATBIKAT_DOSYASI = _os.path.join(tmp, "tatbikat.json")
 
 import bildirim_kayit
 import geri_bildirim as gb
@@ -129,7 +132,9 @@ assert yonler == ["basla", "basla", "duz", "sol", "sag", "var"], yonler
 assert r["tarif"][1]["metin"] == "Yatay 4 boyunca 450 m yürüyün." and r["tarif"][-1]["metin"].startswith("Sol Park")
 assert sum(a["mesafe_m"] for a in r["tarif"][1:]) == r["mesafe_m"]
 assert yurume_rotalari(Y, 1, {0: "P"})[0]["tarif"][0]["yon"] == "basla"   # yakın başlangıçta yaklaşma adımı yok
-assert tarif(Y, [0], "P") == [{"yon": "var", "metin": "P toplanma alanına vardınız.", "mesafe_m": 0}]
+assert tarif(Y, [0], "P") == [{"yon": "var", "tip": "var", "metin": "P toplanma alanına vardınız.", "mesafe_m": 0}]
+assert [a["tip"] for a in r["tarif"]] == ["yaklas", "yol", "yol", "yol", "yol", "var"]
+assert r["tarif"][1]["ad"] == "Yatay 4" and r["tarif"][1]["yol_turu"] is None and r["tarif"][1]["merdiven"] is False
 assert _buyuk_harfle("isimsiz yol") == "İsimsiz yol" and _buyuk_harfle("") == ""
 
 # kısa adsız geçit ayrı adım olmaz; adsız yaya yolu ve merdiven doğru adlandırılır; liste halindeki ad
@@ -191,7 +196,7 @@ po = J(s.pilot_ozeti())
 assert po["bildirim"]["toplam"] == 2 and po["bildirim"]["onaylanan"] == 1 and po["bildirim"]["bekleyen"] == 1
 assert po["bildirim"]["cevrimdisi_kuyruktan"] == 1 and po["bildirim"]["karar_medyan_dk"] is not None
 assert po["geri_bildirim"]["toplam"] == 2 + config.GERI_BILDIRIM_SINIRI[0] + 1
-assert po["saha"] == {"dolu_alan": 0, "kapali_alan": 0, "aktif_duyuru": 2}
+assert po["saha"] == {"dolu_alan": 0, "kapali_alan": 0, "aktif_duyuru": 2, "anlik_uyari_abone": 0}
 assert po["olcum"]["rota_istegi"] == 0   # sayaçlar API katmanında artar (bkz. api/routers/vatandas.py)
 assert bildirim_kayit.getir(b1["id"])["kuyruktan"] is True
 

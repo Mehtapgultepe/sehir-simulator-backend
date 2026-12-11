@@ -6,13 +6,17 @@ yöneticiye aittir (bkz. api/yetki.py).
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
+import anlik_uyari
+import bildirim_kayit
+import config
 import geri_bildirim
 import operasyon
 from api.bagimlilik import sim
-from api.semalar import AlanDurum, Duyuru, GeriBildirim
+from api.semalar import Abonelik, AbonelikSil, AlanDurum, Duyuru, GeriBildirim, Tatbikat
 from api.yetki import istemci, yonetici
 
 router = APIRouter(tags=["Pilot ve saha yönetimi"])
+_abonelik_siniri = bildirim_kayit.HizSiniri(20, config.BILDIRIM_SINIRI[1])
 
 
 @router.post("/geri-bildirim", summary="Vatandaş sayfası kısa anketi (anonim)")
@@ -67,7 +71,9 @@ def duyuru_listele(hepsi: bool = False):
 
 @router.post("/duyurular", summary="Vatandaşlara duyuru yayınla (yönetici)", dependencies=[Depends(yonetici)])
 def duyuru_ekle(g: Duyuru):
-    return operasyon.duyuru_ekle(g.metin, g.seviye, g.sure_saat)
+    d = operasyon.duyuru_ekle(g.metin, g.seviye, g.sure_saat)
+    n = anlik_uyari.arka_planda_gonder(g.seviye, d["metin"]) if g.uyari_gonder else 0
+    return {**d, "uyari_gonderilen": n}
 
 
 @router.delete("/duyurular/{kimlik}", summary="Duyuruyu kaldır (yönetici)", dependencies=[Depends(yonetici)])
@@ -75,3 +81,46 @@ def duyuru_sil(kimlik: str):
     if not operasyon.duyuru_sil(kimlik):
         raise HTTPException(status_code=404, detail="Duyuru bulunamadı.")
     return {"silindi": kimlik}
+
+
+# ------------------------------------------------------------ telefona anlık uyarı
+
+@router.get("/anlik-uyari/anahtar", summary="Anlık uyarı açık mı; tarayıcı aboneliği için açık anahtar")
+def uyari_anahtari():
+    return {"acik": anlik_uyari.acik_mi(), "anahtar": anlik_uyari.acik_anahtar() if anlik_uyari.acik_mi() else None}
+
+
+@router.post("/anlik-uyari/abonelik", summary="Bu telefona acil duyuruları gönder")
+def abone_ol(g: Abonelik, request: Request):
+    if not anlik_uyari.acik_mi():
+        raise HTTPException(status_code=503, detail="Anlık uyarı bu sunucuda kurulu değil.")
+    if not _abonelik_siniri.izin(istemci(request)):
+        raise HTTPException(status_code=429, detail="Çok sık denendi; birkaç dakika sonra tekrar deneyin.")
+    try:
+        return anlik_uyari.abone_ekle(g.abonelik.model_dump(), g.dil)
+    except anlik_uyari.AbonelikHatasi as e:
+        raise HTTPException(status_code=400, detail=str(e)) from None
+
+
+@router.post("/anlik-uyari/abonelik-sil", summary="Bu telefonun aboneliğini kaldır")
+def abonelik_sil(g: AbonelikSil):
+    return anlik_uyari.abone_sil(g.endpoint)
+
+
+# ------------------------------------------------------------ tatbikat
+
+@router.get("/tatbikat", summary="Süren tatbikat")
+def tatbikat(s=Depends(sim)):
+    return s.tatbikat_durumu()
+
+
+@router.post("/tatbikat/baslat", summary="Tek tıkla deprem tatbikatı başlat (yönetici)",
+             dependencies=[Depends(yonetici)])
+def tatbikat_baslat(g: Tatbikat, s=Depends(sim)):
+    return s.tatbikat_baslat(g.siddet, g.saat, g.dolu_alan, g.duyuru, g.uyari, g.tohum)
+
+
+@router.post("/tatbikat/bitir", summary="Tatbikatı bitir, her şeyi geri al (yönetici)",
+             dependencies=[Depends(yonetici)])
+def tatbikat_bitir(s=Depends(sim)):
+    return s.tatbikat_bitir()

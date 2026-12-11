@@ -132,3 +132,32 @@ class Duyuru(BaseModel):
     metin: str = Field(..., min_length=1, max_length=280)
     seviye: Literal["bilgi", "uyari", "acil"] = "bilgi"
     sure_saat: Optional[float] = Field(None, gt=0, le=720, description="Boşsa süresiz")
+    uyari_gonder: bool = Field(False, description="Abone telefonlara anlık uyarı olarak da gönder")
+
+
+class PushAnahtarlari(BaseModel):
+    p256dh: str = Field(..., max_length=200)
+    auth: str = Field(..., max_length=100)
+
+
+class PushAbonelik(BaseModel):
+    endpoint: str = Field(..., max_length=1000)
+    keys: PushAnahtarlari
+
+
+class Abonelik(BaseModel):
+    abonelik: PushAbonelik
+    dil: Literal["tr", "en", "ar"] = "tr"
+
+
+class AbonelikSil(BaseModel):
+    endpoint: str = Field(..., max_length=1000)
+
+
+class Tatbikat(BaseModel):
+    siddet: float = Field(1.0, ge=0.2, le=3.0, description="Afet modelindeki şiddet çarpanı")
+    saat: Optional[int] = Field(None, ge=0, le=23)
+    dolu_alan: bool = Field(True, description="En yüklü toplanma alanını dolu işaretle")
+    duyuru: bool = Field(True, description="Acil tatbikat duyurusu yayınla")
+    uyari: bool = Field(True, description="Duyuruyu abone telefonlara anlık uyarı olarak gönder")
+    tohum: Optional[int] = Field(None, description="Aynı tatbikatı tekrarlamak için rastgelelik tohumu")

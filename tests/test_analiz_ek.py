@@ -19,6 +19,9 @@ config.OLCUM_DOSYASI = _os.path.join(tmp, "olcum.json")
 config.ALAN_DURUM_DOSYASI = _os.path.join(tmp, "toplanma_durum.json")
 config.DUYURU_DOSYASI = _os.path.join(tmp, "duyurular.json")
 config.GERI_BILDIRIM_DOSYASI = _os.path.join(tmp, "anket.json")
+config.VAPID_DOSYASI = _os.path.join(tmp, "vapid.json")
+config.ABONELIK_DOSYASI = _os.path.join(tmp, "abonelikler.json")
+config.TATBIKAT_DOSYASI = _os.path.join(tmp, "tatbikat.json")
 
 import hasar
 import ozet_metin

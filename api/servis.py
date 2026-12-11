@@ -7,11 +7,13 @@ Yol parçası (parça) = bir yolun iki yönü birlikte. Arayüz parçaları inde
 import json
 import math
 import os
+import random
 import threading
 from collections import OrderedDict
 
 import networkx as nx
 
+import anlik_uyari
 import bildirim_kayit
 import bolum
 import config
@@ -235,6 +237,8 @@ class Simulator:
             "yaya_agi_var": os.path.exists(config.YAYA_GRAF_DOSYASI) if self._dosyadan else self._yaya_girdi is not None,
             "hasar": self.hasar_ozeti(),
             "yonetici_korumali": bool(os.getenv("YONETICI_ANAHTARI")),
+            "tatbikat": operasyon.tatbikat_durumu()["aktif"],
+            "anlik_uyari": anlik_uyari.acik_mi(),
             "yapay_zeka_ozeti": bool(os.getenv("ANTHROPIC_API_KEY")),
             "yurume_profilleri": {k: {"ad": v["ad"], "hiz_kmh": v["hiz_kmh"]} for k, v in config.YURUME_PROFILLERI.items()},
         })
@@ -682,7 +686,7 @@ class Simulator:
         """
         p = self._profil(profil)
         saat = config.VARSAYILAN_SAAT if saat is None else saat
-        anahtar = self.anahtar(self.onayli_kapali() if kapali is None else kapali)
+        anahtar = self.anahtar(self.isletme_kapali() if kapali is None else kapali)
         ya = self.yaya()
         Y = ya["Y"]
         bas, uzak = ya["bulucu"].en_yakin(lat, lon)
@@ -708,16 +712,21 @@ class Simulator:
         d_arac = int(self.ox.distance.nearest_nodes(self.G, X=lon, Y=lat))
         sure, etiket = self.hastane_etiketleri(anahtar, saat)
         h = etiket.get(d_arac)
-        uyarilar = []
+        # Uyarılar: Türkçe metin + arayüzün başka dilde gösterebilmesi için kod
+        uyarilar, kodlar = [], []
         if disari & set(self.toplanma_bilgi):
             n = len(disari & set(self.toplanma_bilgi))
             uyarilar.append(f"Yetkililerce dolu ya da kapalı bildirilen {n} toplanma alanı rotalara alınmadı.")
+            kodlar.append({"kod": "alan_kullanilamaz", "n": n})
         if not Y.graph["merdiven_bilgisi"] and not p["merdiven"]:
             uyarilar.append("Yaya yolu verisi yüklenmediği için merdivenler bilinmiyor; rotada merdiven olabilir.")
+            kodlar.append({"kod": "merdiven_bilinmiyor"})
         if not cikti:
             uyarilar.append("Açık bir yürüyüş yolu bulunamadı. Yetkililerin yönlendirmesini bekleyin ve 112'yi arayın.")
+            kodlar.append({"kod": "rota_yok"})
         if h is None:
             uyarilar.append("Bu noktadan araçla hiçbir hastaneye ulaşılamıyor.")
+            kodlar.append({"kod": "hastane_yok"})
         return temizle({
             "profil": profil, "profil_ad": p["ad"], "hiz_kmh": p["hiz_kmh"],
             "merdiven_bilgisi": Y.graph["merdiven_bilgisi"],
@@ -725,13 +734,13 @@ class Simulator:
             "rotalar": cikti,
             "hastane": ({"ad": self.h_dugum[h], "dakika": round(sure[d_arac], 1), "konum": self.nokta(h)}
                         if h is not None else None),
-            "kapali_parca_sayisi": len(anahtar), "saat": saat, "uyarilar": uyarilar,
+            "kapali_parca_sayisi": len(anahtar), "saat": saat, "uyarilar": uyarilar, "uyari_kodlari": kodlar,
         })
 
     def vatandas_paketi(self):
         """Çevrimdışı kullanım için küçük paket: toplanma alanları, hastaneler, onaylı kapalı yollar."""
         yollar = json.loads(self.yollar_geojson())["features"]
-        kapali = self.onayli_kapali()
+        kapali = self.isletme_kapali()
         durum = operasyon.alan_durumlari()
         return temizle({
             "ilce": config.ILCE, "merkez": self.bilgi()["merkez"],
@@ -745,6 +754,8 @@ class Simulator:
             "profiller": {k: {"ad": v["ad"], "hiz_kmh": v["hiz_kmh"]} for k, v in config.YURUME_PROFILLERI.items()},
             "bildirim_turleri": bildirim_kayit.TURLER,
             "duyurular": operasyon.duyurular(),
+            "tatbikat": operasyon.tatbikat_durumu()["aktif"],
+            "anlik_uyari": anlik_uyari.acik_mi(),
             "anket_sorulari": geri_bildirim.SORULAR,
             "kvkk_iletisim": config.KVKK_ILETISIM or None,
             "veri_saklama": {"bildirim_istemci_sn": config.BILDIRIM_SINIRI[1]},
@@ -898,8 +909,78 @@ class Simulator:
                 "dolu_alan": sum(1 for k in durum.values() if k.get("durum") == "dolu"),
                 "kapali_alan": sum(1 for k in durum.values() if k.get("durum") == "kapali"),
                 "aktif_duyuru": len(operasyon.duyurular()),
+                "anlik_uyari_abone": anlik_uyari.abone_sayisi() if anlik_uyari.acik_mi() else 0,
             },
         })
+
+    # ------------------------------------------------------------------ tatbikat (tek tıkla deprem senaryosu)
+
+    def isletme_kapali(self):
+        """Vatandaş rotalarında kapalı sayılan parçalar: onaylı bildirimler + süren tatbikatın kapattıkları."""
+        t = operasyon.tatbikat_durumu()
+        tat = {self._parca_eslestir(u) for u in t.get("uclar", [])} if t["aktif"] else set()
+        return sorted((set(self.onayli_kapali()) | tat) - {None})
+
+    def tatbikat_baslat(self, siddet=1.0, saat=None, dolu_alan=True, duyuru=True, uyari=True, tohum=None):
+        """Afet modelinden bir deprem anı çeker, yolları kapatır; en yüklü toplanma alanını dolu işaretler,
+        acil duyuru yayınlar ve isteğe bağlı telefonlara uyarı gönderir. bitir() hepsini geri alır."""
+        if operasyon.tatbikat_durumu()["aktif"]:
+            raise ValueError("Bir tatbikat zaten sürüyor; önce bitirin.")
+        saat = config.VARSAYILAN_SAAT if saat is None else saat
+        riskler, _ = self.riskler()
+        h = self.hasar_verisi()
+        rng = random.Random(tohum)
+        kapali = set()
+        for p in riskler:
+            carpan = h["dugum_carpan"].get(p["kenarlar"][0][0], 1.0) if h else 1.0
+            if rng.random() < min(0.95, siddet * p["risk"] * carpan):
+                kapali.add(self.kenar_parca[p["kenarlar"][0]])
+        kapali = sorted(kapali)
+        etki = self.senaryo(kapali, saat)["ozet"]
+
+        alan = None
+        if dolu_alan and self.toplanma_bilgi:
+            durum = operasyon.alan_durumlari()
+            adaylar = [r for r in self.toplanma_kapasitesi(kapali)["alanlar"]
+                       if str(r["dugum"]) not in durum and (r.get("Gelecek nüfus") or 0) > 0]
+            if adaylar:
+                r = max(adaylar, key=lambda r: ((r.get("Doluluk (%)") or 0), r.get("Gelecek nüfus") or 0))
+                operasyon.alan_durum_yaz(r["dugum"], "dolu", "Tatbikat")
+                alan = {"dugum": r["dugum"], "ad": self.toplanma_bilgi[r["dugum"]]["ad"]}
+
+        yollar = sorted({self.parcalar[i]["ad"] for i in kapali if self.parcalar[i]["ad"]})
+        metin = (f"TATBİKAT: Deprem tatbikatı başladı. {len(kapali)} yol kesimi kapalı kabul ediliyor"
+                 + (f"; {alan['ad']} toplanma alanı dolu" if alan else "")
+                 + ". Güvenli Yol sayfasındaki rotayı izleyin. Bu gerçek bir afet değildir.")
+        d = operasyon.duyuru_ekle(metin, "acil", config.TATBIKAT_DUYURU_SAAT) if duyuru else None
+        gonderilen = anlik_uyari.arka_planda_gonder("acil", metin) if (duyuru and uyari) else 0
+        kayit = {"baslangic": json_depo.simdi_iso(), "siddet": siddet, "saat": saat, "parcalar": kapali,
+                 "uclar": [[self.parcalar[i]["u"], self.parcalar[i]["v"]] for i in kapali],
+                 "alan": alan, "duyuru_id": d["id"] if d else None}
+        operasyon.tatbikat_kaydet(kayit)
+        return temizle({**kayit, "aktif": True, "yol_adlari": yollar[:10], "yol_sayisi": len(yollar),
+                        "etki": etki, "duyuru": d, "uyari_gonderilen": gonderilen})
+
+    def tatbikat_durumu(self):
+        t = operasyon.tatbikat_durumu()
+        if not t["aktif"]:
+            return t
+        return temizle({**t, "parcalar": [p for p in (self._parca_eslestir(u) for u in t["uclar"]) if p is not None]})
+
+    def tatbikat_bitir(self):
+        """Tatbikatın yaptığı her şeyi geri alır (yönetici sonradan değiştirdiyse o alana dokunmaz)."""
+        t = self.tatbikat_durumu()
+        if not t["aktif"]:
+            raise ValueError("Süren bir tatbikat yok.")
+        alan = t.get("alan")
+        if alan:
+            simdi = operasyon.alan_durumlari().get(str(alan["dugum"]), {})
+            if simdi.get("durum") == "dolu" and simdi.get("not") == "Tatbikat":
+                operasyon.alan_durum_yaz(alan["dugum"], "acik")
+        if t.get("duyuru_id"):
+            operasyon.duyuru_sil(t["duyuru_id"])
+        operasyon.tatbikat_temizle()
+        return {"aktif": False, "acilan_parcalar": t["parcalar"]}
 
     # ------------------------------------------------------------------ yönetici özeti
 

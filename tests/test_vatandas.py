@@ -20,6 +20,9 @@ config.TOPLANMA_ALAN_DOSYASI = _os.path.join(tmp, "toplanma_alan.csv")
 config.ALAN_DURUM_DOSYASI = _os.path.join(tmp, "toplanma_durum.json")
 config.DUYURU_DOSYASI = _os.path.join(tmp, "duyurular.json")
 config.OLCUM_DOSYASI = _os.path.join(tmp, "olcum.json")
+config.VAPID_DOSYASI = _os.path.join(tmp, "vapid.json")
+config.ABONELIK_DOSYASI = _os.path.join(tmp, "abonelikler.json")
+config.TATBIKAT_DOSYASI = _os.path.join(tmp, "tatbikat.json")
 
 import bildirim_kayit
 from _sehir import ADIM, N, gdf, izgara, nufus

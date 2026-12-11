@@ -91,3 +91,21 @@ def duyuru_sil(kimlik, dosya=None):
             return False
         json_depo.yaz(dosya, kalan)
     return True
+
+
+# ------------------------------------------------------------ tatbikat durumu
+
+def tatbikat_durumu(dosya=None):
+    """Süren tatbikatın kaydı ({"aktif": True, ...}) ya da {"aktif": False}."""
+    k = json_depo.oku(dosya or config.TATBIKAT_DOSYASI, {})
+    return k if k.get("aktif") else {"aktif": False}
+
+
+def tatbikat_kaydet(kayit, dosya=None):
+    with _kilit:
+        json_depo.yaz(dosya or config.TATBIKAT_DOSYASI, {**kayit, "aktif": True})
+
+
+def tatbikat_temizle(dosya=None):
+    with _kilit:
+        json_depo.yaz(dosya or config.TATBIKAT_DOSYASI, {"aktif": False})

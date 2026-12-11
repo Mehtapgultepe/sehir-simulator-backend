@@ -276,8 +276,9 @@ def _gruplar(Y, yol):
     for a, b in zip(yol, yol[1:]):
         e = Y[a][b]
         g = _yonlu_geo(Y, a, b)
-        yeni = {"etiket": _etiket(e.get("ad"), e.get("tur")), "adli": bool(e.get("ad")), "uz": e["uzunluk"],
-                "ilk": g, "son": g, "merdiven": e["merdiven"] or e.get("tur") == "steps"}
+        yeni = {"etiket": _etiket(e.get("ad"), e.get("tur")), "adli": bool(e.get("ad")), "ad": e.get("ad"),
+                "tur": e.get("tur"), "uz": e["uzunluk"], "ilk": g, "son": g,
+                "merdiven": e["merdiven"] or e.get("tur") == "steps"}
         if gruplar and gruplar[-1]["etiket"] == yeni["etiket"]:
             gruplar[-1] = _birlestir(gruplar[-1], yeni)
         else:
@@ -291,7 +292,7 @@ def _gruplar(Y, yol):
         if i > 0:
             gruplar[i - 1] = _birlestir(gruplar[i - 1], s)
         else:
-            gruplar[1] = {**_birlestir(s, gruplar[1]), "etiket": gruplar[1]["etiket"], "adli": gruplar[1]["adli"]}
+            gruplar[1] = {**_birlestir(s, gruplar[1]), **{k: gruplar[1][k] for k in ("etiket", "adli", "ad", "tur")}}
         del gruplar[i]
         # kısa parça kalkınca aynı yolun iki parçası yan yana gelebilir
         if 0 < i < len(gruplar) and gruplar[i - 1]["etiket"] == gruplar[i]["etiket"]:
@@ -320,22 +321,26 @@ def _donus(fark):
 
 
 def tarif(Y, yol, hedef_ad, baslangic_m=0.0):
-    """Yürüme tarifi: [{"yon": basla|duz|sag|sol|hafif_sag|hafif_sol|geri|var, "metin", "mesafe_m"}]."""
+    """Yürüme tarifi. Her adım: {"yon": basla|duz|sag|sol|hafif_sag|hafif_sol|geri|var, "tip": yaklas|yol|var,
+    "metin" (Türkçe), "mesafe_m"}; "yol" adımlarında arayüzün başka dilde yazabilmesi için "ad" (yol adı ya
+    da None), "yol_turu" (OSM highway, adsız yollar için) ve "merdiven" de vardır."""
     adimlar = []
     if baslangic_m >= 25:
         metin = f"Önce en yakın yola çıkın (yaklaşık {_uzunluk_yazi(baslangic_m)})."
-        adimlar.append({"yon": "basla", "metin": metin, "mesafe_m": round(baslangic_m)})
+        adimlar.append({"yon": "basla", "tip": "yaklas", "metin": metin, "mesafe_m": round(baslangic_m)})
     onceki = None
     for s in _gruplar(Y, yol):
         govde = _govde(s)
+        ek = {"tip": "yol", "ad": s["ad"] if s["adli"] else None, "yol_turu": None if s["adli"] else s["tur"],
+              "merdiven": bool(s["merdiven"]), "mesafe_m": round(s["uz"])}
         if onceki is None:
-            adimlar.append({"yon": "basla", "metin": f"{_buyuk_harfle(govde)}.", "mesafe_m": round(s["uz"])})
+            adimlar.append({"yon": "basla", "metin": f"{_buyuk_harfle(govde)}.", **ek})
         else:
             a1 = _aci(onceki["son"][-2], onceki["son"][-1])
             a2 = _aci(s["ilk"][0], s["ilk"][1])
             fark = None if a1 is None or a2 is None else (a2 - a1 + 180) % 360 - 180
             yon, soz = _donus(fark)
-            adimlar.append({"yon": yon, "metin": f"{soz}, {govde}.", "mesafe_m": round(s["uz"])})
+            adimlar.append({"yon": yon, "metin": f"{soz}, {govde}.", **ek})
         onceki = s
-    adimlar.append({"yon": "var", "metin": f"{hedef_ad} toplanma alanına vardınız.", "mesafe_m": 0})
+    adimlar.append({"yon": "var", "tip": "var", "metin": f"{hedef_ad} toplanma alanına vardınız.", "mesafe_m": 0})
     return adimlar
